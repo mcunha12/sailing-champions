@@ -85,6 +85,7 @@ const OCEAN_FRAG = /* glsl */ `
   uniform vec3 uShallowColor;
   uniform vec2 uBoatPos;
   uniform vec2 uBoatFwd;
+  uniform vec2 uWindDir;
   uniform float uBoatSpeed;
   uniform float uSpeedRatio;
 
@@ -120,18 +121,23 @@ const OCEAN_FRAG = /* glsl */ `
     return v;
   }
 
-  vec3 multiOctaveNormal(vec2 p, float t) {
-    float e = 0.09;
-    vec2 p1 = p * 0.38 + vec2(t * 0.30, t * 0.52);
-    vec2 p2 = p * 0.95 + vec2(-t * 0.58, t * 0.36);
-    vec2 p3 = p * 2.35 + vec2(t * 0.85, -t * 0.65);
-    vec2 p4 = p * 5.20 + vec2(-t * 1.20, t * 0.95);
+  vec3 multiOctaveNormal(vec2 p, float t, vec2 windDir, float puffBoost) {
+    float e = 0.065;
+    // World-anchored multi-scale chop with subtle wind drift so the player clearly sees
+    // the water surface rushing past the hull (strong optic flow at all speeds).
+    vec2 wDrift = windDir * t;
+    vec2 p1 = p * 0.52 - wDrift * 0.22;
+    vec2 p2 = p * 1.45 - wDrift * 0.34 + vec2(t * 0.14, -t * 0.11);
+    vec2 p3 = p * 3.60 - wDrift * 0.48 + vec2(-t * 0.22, t * 0.18);
+    vec2 p4 = p * 8.40 + vec2(t * 0.35, -t * 0.28);
 
-    float h0 = noise(p1) * 0.44 + noise(p2) * 0.28 + noise(p3) * 0.17 + noise(p4) * 0.11;
-    float hx = noise(p1 + vec2(e, 0.0)) * 0.44 + noise(p2 + vec2(e, 0.0)) * 0.28 + noise(p3 + vec2(e, 0.0)) * 0.17 + noise(p4 + vec2(e, 0.0)) * 0.11;
-    float hz = noise(p1 + vec2(0.0, e)) * 0.44 + noise(p2 + vec2(0.0, e)) * 0.28 + noise(p3 + vec2(0.0, e)) * 0.17 + noise(p4 + vec2(0.0, e)) * 0.11;
+    float w4 = 0.14 + puffBoost * 0.12;
+    float h0 = noise(p1) * 0.38 + noise(p2) * 0.28 + noise(p3) * 0.20 + noise(p4) * w4;
+    float hx = noise(p1 + vec2(e, 0.0)) * 0.38 + noise(p2 + vec2(e, 0.0)) * 0.28 + noise(p3 + vec2(e, 0.0)) * 0.20 + noise(p4 + vec2(e, 0.0)) * w4;
+    float hz = noise(p1 + vec2(0.0, e)) * 0.38 + noise(p2 + vec2(0.0, e)) * 0.28 + noise(p3 + vec2(0.0, e)) * 0.20 + noise(p4 + vec2(0.0, e)) * w4;
 
-    return normalize(vec3((h0 - hx) * 2.2, 1.0, (h0 - hz) * 2.2));
+    float gain = 2.65 + puffBoost * 1.1;
+    return normalize(vec3((h0 - hx) * gain, 1.0, (h0 - hz) * gain));
   }
 
   void main() {
@@ -139,46 +145,65 @@ const OCEAN_FRAG = /* glsl */ `
     float dist = length(viewVec);
     vec3 V = viewVec / max(dist, 0.001);
 
-    float detailFade = 1.0 - smoothstep(35.0, 420.0, dist);
-    vec3 rN = multiOctaveNormal(vWorldPos.xz, uTime);
-    vec3 N = normalize(mix(vNormal, normalize(vNormal + vec3(rN.x, 0.0, rN.z) * 0.52), detailFade));
+    // Wind-aligned basis for surface windrows (Langmuir streaks) and traveling gust puffs (cat's paws).
+    vec2 windDir = normalize(uWindDir);
+    vec2 windRight = vec2(-windDir.y, windDir.x);
+    vec2 windUv = vec2(dot(vWorldPos.xz, windRight), dot(vWorldPos.xz, windDir));
 
-    // Live Kelvin V-wake & churning stern foam driven by % of day's max speed (uSpeedRatio)!
+    // Darker, rougher gust patches drifting slowly with the wind across the water surface.
+    float gustPatch = smoothstep(0.46, 0.78, fbm(vWorldPos.xz * 0.055 - windDir * uTime * 0.14));
+
+    float detailFade = 1.0 - smoothstep(28.0, 360.0, dist);
+    vec3 rN = multiOctaveNormal(vWorldPos.xz, uTime, windDir, gustPatch);
+    vec3 N = normalize(mix(vNormal, normalize(vNormal + vec3(rN.x, 0.0, rN.z) * 0.62), detailFade));
+
+    // Live world-anchored Kelvin V-wake, bow mustache & foaming stern wash!
+    // Foam texture is sampled strictly in world space (vWorldPos.xz) so bubbles stay pinned
+    // in the water and visibly rush past the stern as the Optimist accelerates.
     vec2 rel = vWorldPos.xz - uBoatPos;
     vec2 boatRight = vec2(-uBoatFwd.y, uBoatFwd.x);
     float along = dot(rel, uBoatFwd); // > 0 ahead of bow, < 0 behind stern
     float across = abs(dot(rel, boatRight));
-    float speedFactor = clamp(uSpeedRatio * 1.12, 0.0, 1.35) * smoothstep(0.25, 1.4, uBoatSpeed);
+    float speedFactor = clamp(uSpeedRatio * 1.40, 0.0, 1.55) * smoothstep(0.12, 0.85, uBoatSpeed);
 
     float wakeFoam = 0.0;
-    float wakeLen = 12.0 + 30.0 * clamp(uSpeedRatio, 0.0, 1.2);
-    if (along < 1.9 && along > -wakeLen && speedFactor > 0.02) {
-      float aftDist = max(0.0, 1.4 - along);
-      float coneEdge = 0.54 + aftDist * 0.34;
-      float edgeBand = exp(-pow((across - coneEdge) / (0.36 + aftDist * 0.045), 2.0));
-      float centerWash = exp(-pow(across / (0.56 + aftDist * 0.065), 2.0)) * exp(-aftDist * (0.12 - 0.045 * clamp(uSpeedRatio, 0.0, 1.0)));
-      float wakeFade = exp(-aftDist * (0.11 - 0.045 * clamp(uSpeedRatio, 0.0, 1.0))) * smoothstep(0.0, 0.55, aftDist);
+    float wakeLen = 16.0 + 38.0 * clamp(uSpeedRatio, 0.0, 1.25);
+    if (along < 2.2 && along > -wakeLen && speedFactor > 0.02) {
+      float aftDist = max(0.0, 1.45 - along);
+      // Wide visible V-arm Kelvin crest opening from bow shoulders into side view of camera.
+      float coneEdge = 0.44 + aftDist * 0.44;
+      float edgeBand = exp(-pow((across - coneEdge) / (0.34 + aftDist * 0.055), 2.0));
+      float innerV = exp(-pow((across - coneEdge * 0.55) / (0.30 + aftDist * 0.048), 2.0)) * 0.62;
+      float centerWash = exp(-pow(across / (0.56 + aftDist * 0.08), 2.0)) * exp(-aftDist * (0.085 - 0.032 * clamp(uSpeedRatio, 0.0, 1.0)));
+      float wakeFade = exp(-aftDist * (0.075 - 0.028 * clamp(uSpeedRatio, 0.0, 1.0))) * smoothstep(0.0, 0.30, aftDist);
 
-      float rippleWave = sin(aftDist * 4.8 - uTime * (6.0 + uBoatSpeed * 1.6) + across * 3.0);
-      N = normalize(N + vec3(boatRight.x, 0.0, boatRight.y) * rippleWave * edgeBand * wakeFade * 0.28 * speedFactor);
+      // Animated diverging Kelvin wavelets along the V arms.
+      float rippleWave = sin(aftDist * 5.6 - uTime * (6.5 + uBoatSpeed * 2.2) + across * 3.8);
+      N = normalize(N + vec3(boatRight.x, 0.0, boatRight.y) * rippleWave * edgeBand * wakeFade * 0.38 * speedFactor);
 
-      float foamTex = fbm(vWorldPos.xz * 1.9 - uBoatFwd * uTime * (0.8 + uBoatSpeed * 0.45));
-      float rawWake = (edgeBand * 0.90 + centerWash * 1.25) * wakeFade * speedFactor;
-      wakeFoam = smoothstep(0.20, 0.66, rawWake * (0.65 + foamTex * 0.95));
+      // World-anchored cellular foam texture (stationary in water -> visibly streams backward!).
+      float foamCoarse = fbm(vWorldPos.xz * 2.1 + vec2(uTime * 0.06, -uTime * 0.05));
+      float foamFine = noise(vWorldPos.xz * 6.8 + vec2(-uTime * 0.10, uTime * 0.08));
+      float foamTex = foamCoarse * 0.65 + foamFine * 0.35;
 
-      // Crisp bow wave white collar right around the front chine when locked into high trim efficiency.
-      float bowRing = exp(-pow(length(rel - uBoatFwd * 0.95) - 0.66, 2.0) * 6.0) * speedFactor;
-      wakeFoam = max(wakeFoam, bowRing * smoothstep(0.18, 0.76, foamTex) * 1.05);
+      float rawWake = (edgeBand * 1.25 + innerV + centerWash * 1.55) * wakeFade * speedFactor;
+      wakeFoam = smoothstep(0.11, 0.48, rawWake * (0.58 + foamTex * 1.15));
+
+      // Bright white bow collar & side spray foam right around the bow chine.
+      float bowDist = length(rel - uBoatFwd * 1.08);
+      float bowCollar = exp(-pow(bowDist - 0.58, 2.0) * 8.0) * speedFactor * 1.45;
+      wakeFoam = max(wakeFoam, bowCollar * smoothstep(0.14, 0.64, foamTex));
     }
 
     // Physical Fresnel (water IOR 1.333 -> F0 = 0.02).
     float NdotV = max(dot(N, V), 0.001);
-    float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 4.6);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 4.4);
 
-    // Rich deep cobalt-navy Mediterranean water body + subtle subsurface sapphire-teal scatter.
+    // Rich deep cobalt-navy water body + subtle subsurface scatter + darker wind-puff contrast.
     float sss = pow(max(dot(V, -uSunDir + N * 0.55), 0.0), 2.8) * (0.45 + 0.55 * vFoam);
     float crestLight = smoothstep(-0.22, 0.34, vWaveHeight);
-    vec3 refractedBody = mix(uDeepColor, uShallowColor, clamp(crestLight * 0.65 + sss * 0.55, 0.0, 1.0));
+    vec3 refractedBody = mix(uDeepColor, uShallowColor, clamp(crestLight * 0.68 + sss * 0.55, 0.0, 1.0));
+    refractedBody *= mix(1.0, 0.78, gustPatch * detailFade);
     refractedBody += vec3(0.03, 0.22, 0.34) * sss * 0.85;
 
     // Glossy sky & golden-hour solar reflection across faceted wind ripples.
@@ -188,20 +213,26 @@ const OCEAN_FRAG = /* glsl */ `
     float cloudRefl = fbm(R.xz / (reflElev + 0.22) * 0.65 + vec2(uTime * 0.012, 0.0));
     skyRefl = mix(skyRefl, skyRefl * 1.15 + vec3(0.08, 0.07, 0.05), smoothstep(0.46, 0.76, cloudRefl) * 0.38);
 
-    vec3 color = mix(refractedBody, skyRefl, clamp(fresnel * 0.92, 0.05, 0.94));
+    vec3 color = mix(refractedBody, skyRefl, clamp(fresnel * 0.90, 0.06, 0.93));
 
     // Warm peach/amber golden-hour solar highlight path dancing on ripples.
     vec3 H = normalize(uSunDir + V);
     float NdotH = max(dot(N, H), 0.0);
-    float specPinpoint = pow(NdotH, 480.0) * 4.6;
-    float specBroad = pow(NdotH, 34.0) * 0.42;
+    float specPinpoint = pow(NdotH, 420.0) * 4.8;
+    float specBroad = pow(NdotH, 32.0) * 0.44;
     color += uSunColor * (specPinpoint + specBroad);
 
-    // Natural lacy whitecap foam + wind streaks on ocean surface.
-    float foamLace = fbm(vWorldPos.xz * 1.35 + vec2(uTime * 0.18, -uTime * 0.14));
-    float crestFoam = smoothstep(0.46, 0.78, vFoam * foamLace * 1.55) * detailFade * 0.65;
-    float totalFoam = clamp(max(crestFoam, wakeFoam), 0.0, 0.95);
-    vec3 foamColor = mix(vec3(0.84, 0.92, 0.95), vec3(0.98, 0.99, 1.0), NdotH * 0.5 + 0.5);
+    // World-anchored Langmuir surface windrows (natural elongated sea-foam veins aligned with wind)
+    // + whitecaps on wave crests -> strong organic optic flow rushing past the boat!
+    float windrowNoise = fbm(vec2(windUv.x * 1.65, windUv.y * 0.24 - uTime * 0.04));
+    float windrowBreakup = fbm(vec2(windUv.x * 3.4, windUv.y * 0.65));
+    float windrowFoam = smoothstep(0.54, 0.78, windrowNoise * (0.62 + 0.52 * windrowBreakup)) * detailFade * (0.26 + gustPatch * 0.20);
+    float fineStreaks = smoothstep(0.64, 0.84, fbm(vec2(windUv.x * 3.8, windUv.y * 0.72 - uTime * 0.03))) * (1.0 - smoothstep(8.0, 52.0, dist)) * 0.24;
+
+    float foamLace = fbm(vWorldPos.xz * 1.45 - windDir * uTime * 0.08);
+    float crestFoam = smoothstep(0.38, 0.72, vFoam * foamLace * 1.65) * detailFade * 0.75;
+    float totalFoam = clamp(max(max(crestFoam, max(windrowFoam, fineStreaks)), wakeFoam), 0.0, 0.97);
+    vec3 foamColor = mix(vec3(0.86, 0.93, 0.97), vec3(0.99, 0.995, 1.0), NdotH * 0.5 + 0.5);
     color = mix(color, foamColor, totalFoam);
 
     // Distance atmospheric horizon fog.
@@ -303,7 +334,8 @@ export interface OceanEnvironment {
     boatPosZ: number,
     boatHeading: number,
     boatSpeed: number,
-    speedRatio: number
+    speedRatio: number,
+    windFromRad: number
   ) => void;
   dispose: () => void;
 }
@@ -403,6 +435,7 @@ export function createOceanEnvironment(scene: Scene): OceanEnvironment {
         'uShallowColor',
         'uBoatPos',
         'uBoatFwd',
+        'uWindDir',
         'uBoatSpeed',
         'uSpeedRatio'
       ],
@@ -419,6 +452,7 @@ export function createOceanEnvironment(scene: Scene): OceanEnvironment {
   oceanMat.setColor3('uShallowColor', new Color3(0.05, 0.22, 0.38));
   oceanMat.setVector2('uBoatPos', new Vector2(0, 22));
   oceanMat.setVector2('uBoatFwd', new Vector2(0, -1));
+  oceanMat.setVector2('uWindDir', new Vector2(0, 1));
   oceanMat.setFloat('uBoatSpeed', 0);
   oceanMat.setFloat('uSpeedRatio', 0);
   oceanMesh.material = oceanMat;
@@ -428,12 +462,13 @@ export function createOceanEnvironment(scene: Scene): OceanEnvironment {
 
   return {
     sunLight,
-    update(timeSeconds, focusX, focusZ, cameraPos, boatPosX, boatPosZ, boatHeading, boatSpeed, speedRatio) {
+    update(timeSeconds, focusX, focusZ, cameraPos, boatPosX, boatPosZ, boatHeading, boatSpeed, speedRatio, windFromRad) {
       skyMat.setFloat('uTime', timeSeconds);
       oceanMat.setFloat('uTime', timeSeconds);
       oceanMat.setVector3('uCameraPos', cameraPos);
       oceanMat.setVector2('uBoatPos', new Vector2(boatPosX, boatPosZ));
       oceanMat.setVector2('uBoatFwd', new Vector2(Math.sin(boatHeading), -Math.cos(boatHeading)));
+      oceanMat.setVector2('uWindDir', new Vector2(-Math.sin(windFromRad), Math.cos(windFromRad)));
       oceanMat.setFloat('uBoatSpeed', boatSpeed);
       oceanMat.setFloat('uSpeedRatio', speedRatio);
       oceanMesh.position.x = focusX;

@@ -524,6 +524,7 @@ export class RoomManager {
       luffAmount: Number(p.physics.luffAmount.toFixed(2)),
       sailEfficiency: Number(p.physics.sailEfficiency.toFixed(2)),
       speedRatio: Number(p.physics.speedRatio.toFixed(2)),
+      legSpeedRatio: Number(p.physics.legSpeedRatio.toFixed(2)),
       awa: Number(p.physics.awa.toFixed(3)),
       nextMark: p.course.nextMark,
       ocs: p.course.ocs,

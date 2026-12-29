@@ -64,6 +64,16 @@ export function RegataHud({
   const isPreStart = state.phase === 'pre_start';
   const isFinalTen = isPreStart && state.countdownSeconds <= 10;
   const penaltySeconds = myBoat?.penaltySeconds ?? 0;
+  const legPct = Math.round((myBoat?.legSpeedRatio ?? 0) * 100);
+  const legBarPct = Math.min(100, legPct);
+  const legColor =
+    legPct >= 100
+      ? '#38bdf8'
+      : legPct >= 80
+        ? '#22c55e'
+        : legPct >= 45
+          ? '#f59e0b'
+          : '#94a8b8';
 
   return (
     <div className="ui-layer">
@@ -218,6 +228,55 @@ export function RegataHud({
             </span>
           )}
         </div>
+
+        {/* Leg max-speed utilization indicator (% of max possible speed for current leg) */}
+        {myBoat && (
+          <div
+            aria-label={`Velocidade da pernada: ${legPct}% do máximo possível`}
+            className="tabular"
+            style={{
+              background: 'rgba(13, 25, 34, 0.84)',
+              border: `1px solid ${legPct >= 100 ? 'rgba(56, 189, 248, 0.55)' : 'rgba(255, 255, 255, 0.14)'}`,
+              borderRadius: 9,
+              padding: isDesktop ? '5px 12px 6px' : '4px 10px 5px',
+              boxShadow: '0 6px 18px rgba(0, 0, 0, 0.24)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              minWidth: isDesktop ? 210 : 164
+            }}
+          >
+            <div
+              style={{
+                flex: 1,
+                height: isDesktop ? 6 : 5,
+                borderRadius: 999,
+                background: 'rgba(255, 255, 255, 0.14)',
+                overflow: 'hidden'
+              }}
+            >
+              <div
+                style={{
+                  width: `${legBarPct}%`,
+                  height: '100%',
+                  borderRadius: 999,
+                  background:
+                    legPct >= 100
+                      ? 'linear-gradient(90deg, #22c55e 0%, #38bdf8 100%)'
+                      : legPct >= 80
+                        ? 'linear-gradient(90deg, #eab308 0%, #22c55e 100%)'
+                        : legPct >= 45
+                          ? 'linear-gradient(90deg, #f97316 0%, #f59e0b 100%)'
+                          : '#94a8b8',
+                  transition: 'width 0.12s linear, background 0.2s ease'
+                }}
+              />
+            </div>
+            <span style={{ fontSize: isDesktop ? 13 : 12, fontWeight: 700, color: legColor, minWidth: 36, textAlign: 'right' }}>
+              {legPct}%
+            </span>
+          </div>
+        )}
 
         {connectionStatus === 'reconnecting' && (
           <div

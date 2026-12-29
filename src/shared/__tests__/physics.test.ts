@@ -31,6 +31,8 @@ describe('Optimist physics & right-of-way', () => {
       stepBoatPhysics(dnLowered, { steer: 0, sheet: 0, daggerDelta: 0 }, 1 / 30, i / 30);
     }
     expect(dnRaised.speed).toBeGreaterThan(dnLowered.speed);
+    expect(upDown.legSpeedRatio).toBeGreaterThan(0.75);
+    expect(upDown.legSpeedRatio).toBeLessThanOrEqual(1.25);
     expect(Math.abs(upDown.heel)).toBeLessThanOrEqual(0.57);
   });
 

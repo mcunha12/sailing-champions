@@ -87,9 +87,11 @@ export class SceneEngine {
     this.engine = eng;
     const scene = new Scene(eng);
     scene.useRightHandedSystem = true;
-    // Preserve depth across groups: Group 0 (seabed+hills+boats) -> Group 1 (cockpit water mask) -> Group 2 (transparent ocean+wake+spray).
+    // Preserve depth across groups: Group 0 (seabed+hills+boats) -> Group 1 (cockpit water mask)
+    // -> Group 2 (transparent ocean+rail) -> Group 3 (wake foam patches, bow spray & wind streaks).
     scene.setRenderingAutoClearDepthStencil(1, false, false, false);
     scene.setRenderingAutoClearDepthStencil(2, false, false, false);
+    scene.setRenderingAutoClearDepthStencil(3, false, false, false);
     this.scene = scene;
 
     const camera = new FreeCamera('povCamera', new Vector3(-1.6, 2.35, 29.2), scene);
@@ -305,22 +307,24 @@ export class SceneEngine {
                 : 0;
         this.lookYawCurrent = lerpAngle(this.lookYawCurrent, targetLookYaw, Math.min(1, dt * 10));
 
-        // Dynamic speed-reactive FOV driven by % of the day's max speed (speedRatio).
-        const targetFov = 0.92 + Math.min(0.15, Math.max(0, (h.speedRatio - 0.25) * 0.16));
-        this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 4);
+        // Dynamic speed-reactive FOV + subtle speed chop feel to amplify sensation of velocity.
+        const targetFov = 0.90 + Math.min(0.22, Math.max(0, (h.speedRatio - 0.15) * 0.24));
+        this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 4.5);
 
         const camYaw = h.heading + this.lookYawCurrent;
-        const backDist = 5.4;
+        const backDist = 5.05 - Math.min(0.28, h.speedRatio * 0.24);
+        const speedChop = Math.max(0, h.speedRatio - 0.45) * 0.035;
+        const chopY = Math.sin(elapsed * 14.5) * speedChop;
         const camX = h.x - Math.sin(camYaw) * backDist;
         const camZ = h.z + Math.cos(camYaw) * backDist;
-        const camY = heroEntry.mesh.root.position.y + 2.55;
+        const camY = heroEntry.mesh.root.position.y + 2.32 + chopY;
 
         this.camera.position.set(camX, camY, camZ);
         const lookDist = 14.0;
         this.camera.setTarget(
           new Vector3(
             h.x + Math.sin(camYaw) * lookDist,
-            heroEntry.mesh.root.position.y + 1.48,
+            heroEntry.mesh.root.position.y + 1.40,
             h.z - Math.cos(camYaw) * lookDist
           )
         );
@@ -332,7 +336,7 @@ export class SceneEngine {
       this.windSock.update(focusX, focusZ, windDirRad, windSpeedKts, elapsed);
     }
 
-    this.ocean.update(elapsed, focusX, focusZ, this.camera.position, focusX, focusZ, heroHeading, heroSpeed, heroSpeedRatio);
+    this.ocean.update(elapsed, focusX, focusZ, this.camera.position, focusX, focusZ, heroHeading, heroSpeed, heroSpeedRatio, windDirRad);
     this.windEffects.update(dt, elapsed, focusX, focusZ, heroHeading, heroSpeed, heroSpeedRatio, windDirRad, windSpeedKts);
     this.markers.update(elapsed);
     this.scene.render();

@@ -77,6 +77,7 @@ export interface BoatSnapshot {
   luffAmount: number;
   sailEfficiency: number;
   speedRatio: number;
+  legSpeedRatio: number;
   awa: number;
   nextMark: MarkId;
   ocs: boolean;

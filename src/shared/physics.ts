@@ -31,6 +31,8 @@ export interface BoatPhysicsState {
   sailEfficiency: number;
   /** 0..1.2 current speed relative to day's max boat speed. */
   speedRatio: number;
+  /** 0..1.25 current speed relative to the max possible speed for the current point of sail (pernada). */
+  legSpeedRatio: number;
   awa: number;
   ghost: boolean;
 }
@@ -77,6 +79,7 @@ export function createBoatPhysics(id: string, x: number, z: number, heading = 0)
     luffAmount: 0,
     sailEfficiency: 0.85,
     speedRatio: 0,
+    legSpeedRatio: 0,
     awa: 0.7,
     ghost: false
   };
@@ -304,6 +307,9 @@ export function stepBoatPhysics(
   boat.z += boat.vz * dt;
   boat.speed = Math.hypot(boat.vx, boat.vz);
   boat.speedRatio = Math.max(0, Math.min(1.2, boat.speed / Math.max(0.5, dayMaxSpeedMs)));
+  const optimalDaggerFactor = isUpwind ? 1.0 : isDownwind ? 1.06 : 1.02;
+  const legMaxSpeedMs = dayMaxSpeedMs * Math.max(0.28, polarFactor) * optimalDaggerFactor;
+  boat.legSpeedRatio = Math.max(0, Math.min(1.25, boat.speed / Math.max(0.5, legMaxSpeedMs)));
 }
 
 /**
