@@ -14,6 +14,7 @@ import { createOceanEnvironment, type OceanEnvironment } from './ocean.ts';
 import { OptimistBoatMesh, type OptimistVisualState } from './optimist.ts';
 import { CourseMarkers } from './buoys.ts';
 import { WindAndSprayEffects } from './windEffects.ts';
+import { WindSockIndicator } from './windsock.ts';
 import { SailingAudio } from './audio.ts';
 
 export type LookDirection = 'forward' | 'left' | 'right' | 'back';
@@ -36,6 +37,7 @@ export class SceneEngine {
   private ocean: OceanEnvironment | null = null;
   private markers: CourseMarkers | null = null;
   private windEffects: WindAndSprayEffects | null = null;
+  private windSock: WindSockIndicator | null = null;
   private idleBoat: OptimistBoatMesh | null = null;
   private shadowGenerator: ShadowGenerator | null = null;
   private pipeline: DefaultRenderingPipeline | null = null;
@@ -99,6 +101,7 @@ export class SceneEngine {
     this.ocean = createOceanEnvironment(scene);
     this.markers = new CourseMarkers(scene);
     this.windEffects = new WindAndSprayEffects(scene);
+    this.windSock = new WindSockIndicator(scene);
     this.idleBoat = new OptimistBoatMesh(scene, 'idle', true);
 
     // Real PCF soft shadow map from sunlight onto Optimist cockpit, floorboards & hull (NotSlopexe Ep. 4/8).
@@ -178,10 +181,10 @@ export class SceneEngine {
         daggerNotch: b.daggerNotch,
         telltaleInner: b.telltaleInner,
         telltaleOuter: b.telltaleOuter,
-        luffAmount: b.luffAmount,
-        sailEfficiency: b.sailEfficiency,
-        speedRatio: b.speedRatio,
-        awa: b.awa,
+        luffAmount: b.luffAmount ?? 0,
+        sailEfficiency: b.sailEfficiency ?? 0.85,
+        speedRatio: b.speedRatio ?? 0,
+        awa: b.awa ?? 0.7,
         ghost: b.ghost
       };
 
@@ -218,7 +221,7 @@ export class SceneEngine {
   };
 
   private renderFrame(): void {
-    if (!this.scene || !this.camera || !this.ocean || !this.markers || !this.idleBoat || !this.windEffects) return;
+    if (!this.scene || !this.camera || !this.ocean || !this.markers || !this.idleBoat || !this.windEffects || !this.windSock) return;
 
     const nowMs = performance.now();
     const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
@@ -324,6 +327,11 @@ export class SceneEngine {
       }
     }
 
+    this.windSock.setVisible(this.isLiveRace);
+    if (this.isLiveRace) {
+      this.windSock.update(focusX, focusZ, windDirRad, windSpeedKts, elapsed);
+    }
+
     this.ocean.update(elapsed, focusX, focusZ, this.camera.position, focusX, focusZ, heroHeading, heroSpeed, heroSpeedRatio);
     this.windEffects.update(dt, elapsed, focusX, focusZ, heroHeading, heroSpeed, heroSpeedRatio, windDirRad, windSpeedKts);
     this.markers.update(elapsed);
@@ -339,6 +347,7 @@ export class SceneEngine {
     this.ocean?.dispose();
     this.markers?.dispose();
     this.windEffects?.dispose();
+    this.windSock?.dispose();
     this.idleBoat?.dispose();
     for (const entry of this.boats.values()) {
       entry.mesh.dispose();
