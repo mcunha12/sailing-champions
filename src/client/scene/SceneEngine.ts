@@ -1,0 +1,343 @@
+import {
+  AbstractEngine,
+  DefaultRenderingPipeline,
+  Engine,
+  FreeCamera,
+  ImageProcessingConfiguration,
+  Scene,
+  ShadowGenerator,
+  Vector3,
+  WebGPUEngine
+} from '@babylonjs/core';
+import type { BoatSnapshot, RoomStateSnapshot } from '../../shared/protocol.ts';
+import { createOceanEnvironment, type OceanEnvironment } from './ocean.ts';
+import { OptimistBoatMesh, type OptimistVisualState } from './optimist.ts';
+import { CourseMarkers } from './buoys.ts';
+import { WindAndSprayEffects } from './windEffects.ts';
+import { SailingAudio } from './audio.ts';
+
+export type LookDirection = 'forward' | 'left' | 'right' | 'back';
+
+const RIVAL_ACCENTS = ['#2c6e8f', '#8f3a2c', '#2e6f56', '#6b538c', '#8a6d2c', '#456375'];
+
+function lerpAngle(a: number, b: number, t: number): number {
+  let diff = b - a;
+  while (diff > Math.PI) diff -= 2 * Math.PI;
+  while (diff < -Math.PI) diff += 2 * Math.PI;
+  return a + diff * t;
+}
+
+export class SceneEngine {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly audio = new SailingAudio();
+  private engine: AbstractEngine | null = null;
+  private scene: Scene | null = null;
+  private camera: FreeCamera | null = null;
+  private ocean: OceanEnvironment | null = null;
+  private markers: CourseMarkers | null = null;
+  private windEffects: WindAndSprayEffects | null = null;
+  private idleBoat: OptimistBoatMesh | null = null;
+  private shadowGenerator: ShadowGenerator | null = null;
+  private pipeline: DefaultRenderingPipeline | null = null;
+  private readonly boats = new Map<string, { mesh: OptimistBoatMesh; current: OptimistVisualState; target: OptimistVisualState }>();
+
+  private disposed = false;
+  private startPerfMs = performance.now();
+  private lastFrameMs = performance.now();
+  private heroId: string | null = null;
+  private latestState: RoomStateSnapshot | null = null;
+  private lookDir: LookDirection = 'forward';
+  private lookYawCurrent = 0;
+  private isLiveRace = false;
+
+  constructor(container: HTMLElement) {
+    this.canvas = document.createElement('canvas');
+    this.canvas.style.width = '100%';
+    this.canvas.style.height = '100%';
+    this.canvas.style.display = 'block';
+    this.canvas.style.outline = 'none';
+    container.appendChild(this.canvas);
+
+    window.addEventListener('resize', this.handleResize);
+    void this.initAsync();
+  }
+
+  private async initAsync(): Promise<void> {
+    let eng: AbstractEngine;
+    try {
+      const supportsWebGPU = await WebGPUEngine.IsSupportedAsync;
+      if (supportsWebGPU && !this.disposed) {
+        const gpuEngine = new WebGPUEngine(this.canvas, { antialias: true, adaptToDeviceRatio: true });
+        await gpuEngine.initAsync();
+        eng = gpuEngine;
+      } else {
+        eng = new Engine(this.canvas, true, { preserveDrawingBuffer: false, stencil: true, powerPreference: 'high-performance' }, true);
+      }
+    } catch {
+      eng = new Engine(this.canvas, true, { preserveDrawingBuffer: false, stencil: true, powerPreference: 'high-performance' }, true);
+    }
+
+    if (this.disposed) {
+      eng.dispose();
+      return;
+    }
+
+    this.engine = eng;
+    const scene = new Scene(eng);
+    scene.useRightHandedSystem = true;
+    // Preserve depth across groups: Group 0 (seabed+hills+boats) -> Group 1 (cockpit water mask) -> Group 2 (transparent ocean+wake+spray).
+    scene.setRenderingAutoClearDepthStencil(1, false, false, false);
+    scene.setRenderingAutoClearDepthStencil(2, false, false, false);
+    this.scene = scene;
+
+    const camera = new FreeCamera('povCamera', new Vector3(-1.6, 2.35, 29.2), scene);
+    camera.minZ = 0.25;
+    camera.maxZ = 4800;
+    camera.fov = 0.94;
+    this.camera = camera;
+
+    this.ocean = createOceanEnvironment(scene);
+    this.markers = new CourseMarkers(scene);
+    this.windEffects = new WindAndSprayEffects(scene);
+    this.idleBoat = new OptimistBoatMesh(scene, 'idle', true);
+
+    // Real PCF soft shadow map from sunlight onto Optimist cockpit, floorboards & hull (NotSlopexe Ep. 4/8).
+    const sg = new ShadowGenerator(1024, this.ocean.sunLight);
+    sg.usePercentageCloserFiltering = true;
+    sg.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
+    sg.bias = 0.0008;
+    for (const m of this.idleBoat.shadowMeshes) {
+      sg.addShadowCaster(m, true);
+    }
+    this.shadowGenerator = sg;
+
+    const pipeline = new DefaultRenderingPipeline('defaultPipeline', true, scene, [camera]);
+    pipeline.samples = 4;
+    pipeline.fxaaEnabled = true;
+    pipeline.bloomEnabled = true;
+    pipeline.bloomThreshold = 0.90;
+    pipeline.bloomWeight = 0.24;
+    pipeline.bloomKernel = 48;
+    pipeline.bloomScale = 0.5;
+    pipeline.imageProcessingEnabled = true;
+    pipeline.imageProcessing.toneMappingEnabled = true;
+    pipeline.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
+    pipeline.imageProcessing.exposure = 1.04;
+    pipeline.imageProcessing.contrast = 1.08;
+    this.pipeline = pipeline;
+
+    if (this.latestState) {
+      this.syncRoomState(this.latestState, this.heroId);
+    }
+
+    eng.runRenderLoop(() => {
+      if (this.disposed) return;
+      this.renderFrame();
+    });
+  }
+
+  unlockAudio(): void {
+    this.audio.unlock();
+  }
+
+  setLookDirection(dir: LookDirection): void {
+    this.lookDir = dir;
+  }
+
+  syncRoomState(state: RoomStateSnapshot | null, playerId: string | null): void {
+    this.latestState = state;
+    this.heroId = playerId;
+    const racingOrStart = state !== null && (state.phase === 'pre_start' || state.phase === 'racing' || state.phase === 'finished');
+    this.isLiveRace = racingOrStart;
+
+    if (!this.scene || !this.idleBoat) return;
+
+    this.idleBoat.setVisible(!racingOrStart);
+
+    if (!state || !racingOrStart) {
+      for (const entry of this.boats.values()) {
+        entry.mesh.setVisible(false);
+      }
+      return;
+    }
+
+    this.audio.checkStartHorn(state.countdownSeconds, state.phase === 'pre_start');
+
+    const activeIds = new Set<string>();
+    state.boats.forEach((b: BoatSnapshot, idx: number) => {
+      activeIds.add(b.id);
+      const nextTarget: OptimistVisualState = {
+        x: b.x,
+        z: b.z,
+        heading: b.heading,
+        speed: b.speed,
+        heel: b.heel,
+        pitch: b.pitch,
+        rudder: b.rudder,
+        sailAngle: b.sailAngle,
+        daggerNotch: b.daggerNotch,
+        telltaleInner: b.telltaleInner,
+        telltaleOuter: b.telltaleOuter,
+        luffAmount: b.luffAmount,
+        awa: b.awa,
+        ghost: b.ghost
+      };
+
+      const existing = this.boats.get(b.id);
+      if (existing) {
+        existing.target = nextTarget;
+        existing.mesh.setVisible(true);
+      } else {
+        const isHero = b.id === playerId;
+        const accent = RIVAL_ACCENTS[idx % RIVAL_ACCENTS.length] ?? '#2c6e8f';
+        const mesh = new OptimistBoatMesh(this.scene!, b.id, isHero, accent);
+        if (this.shadowGenerator) {
+          for (const m of mesh.shadowMeshes) {
+            this.shadowGenerator.addShadowCaster(m, true);
+          }
+        }
+        this.boats.set(b.id, { mesh, current: { ...nextTarget }, target: nextTarget });
+      }
+    });
+
+    for (const [id, entry] of this.boats.entries()) {
+      if (!activeIds.has(id)) {
+        entry.mesh.dispose();
+        this.boats.delete(id);
+      }
+    }
+
+    const hero = playerId ? state.boats.find((b) => b.id === playerId) : undefined;
+    this.audio.updateAmbience(state.windSpeedKts, hero?.speed ?? 0);
+  }
+
+  private readonly handleResize = (): void => {
+    this.engine?.resize();
+  };
+
+  private renderFrame(): void {
+    if (!this.scene || !this.camera || !this.ocean || !this.markers || !this.idleBoat || !this.windEffects) return;
+
+    const nowMs = performance.now();
+    const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    this.lastFrameMs = nowMs;
+    const elapsed = (nowMs - this.startPerfMs) / 1000;
+
+    let focusX = 2.2;
+    let focusZ = 22;
+    let heroHeading = -0.42;
+    let heroSpeed = 0.8;
+    const windDirRad = this.latestState?.windDirRad ?? 0;
+    const windSpeedKts = this.latestState?.windSpeedKts ?? 12;
+
+    if (!this.isLiveRace) {
+      this.idleBoat.update(
+        {
+          x: 2.2,
+          z: 22,
+          heading: -0.42 + Math.sin(elapsed * 0.35) * 0.04,
+          speed: 0.8,
+          heel: -0.10 + Math.sin(elapsed * 0.7) * 0.03,
+          pitch: Math.cos(elapsed * 0.6) * 0.02,
+          rudder: 0,
+          sailAngle: -0.34,
+          daggerNotch: 3,
+          telltaleInner: 'streaming',
+          telltaleOuter: 'streaming',
+          luffAmount: 0.08,
+          awa: 0.72,
+          ghost: false
+        },
+        elapsed,
+        dt
+      );
+      this.camera.fov = 0.94;
+      this.camera.position.set(-1.6, 2.35, 29.2);
+      this.camera.setTarget(new Vector3(1.8, 1.35, 16.0));
+    } else {
+      const smooth = Math.min(1, dt * 11);
+      for (const entry of this.boats.values()) {
+        const c = entry.current;
+        const t = entry.target;
+        c.x += (t.x - c.x) * smooth;
+        c.z += (t.z - c.z) * smooth;
+        c.heading = lerpAngle(c.heading, t.heading, smooth);
+        c.speed += (t.speed - c.speed) * smooth;
+        c.heel += (t.heel - c.heel) * smooth;
+        c.pitch += (t.pitch - c.pitch) * smooth;
+        c.rudder += (t.rudder - c.rudder) * smooth;
+        c.sailAngle += (t.sailAngle - c.sailAngle) * smooth;
+        c.daggerNotch = t.daggerNotch;
+        c.telltaleInner = t.telltaleInner;
+        c.telltaleOuter = t.telltaleOuter;
+        c.luffAmount += (t.luffAmount - c.luffAmount) * smooth;
+        c.awa = lerpAngle(c.awa, t.awa, smooth);
+        c.ghost = t.ghost;
+        entry.mesh.update(c, elapsed, dt);
+      }
+
+      const heroEntry = (this.heroId ? this.boats.get(this.heroId) : undefined) ?? this.boats.values().next().value;
+      if (heroEntry) {
+        const h = heroEntry.current;
+        focusX = h.x;
+        focusZ = h.z;
+        heroHeading = h.heading;
+        heroSpeed = h.speed;
+
+        const targetLookYaw =
+          this.lookDir === 'left'
+            ? -1.22
+            : this.lookDir === 'right'
+              ? 1.22
+              : this.lookDir === 'back'
+                ? Math.PI
+                : 0;
+        this.lookYawCurrent = lerpAngle(this.lookYawCurrent, targetLookYaw, Math.min(1, dt * 10));
+
+        // Dynamic speed-reactive FOV (subtle widening when accelerating/planing).
+        const targetFov = 0.92 + Math.min(0.14, Math.max(0, (h.speed - 0.8) * 0.032));
+        this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 4);
+
+        const camYaw = h.heading + this.lookYawCurrent;
+        const backDist = 5.4;
+        const camX = h.x - Math.sin(camYaw) * backDist;
+        const camZ = h.z + Math.cos(camYaw) * backDist;
+        const camY = heroEntry.mesh.root.position.y + 2.55;
+
+        this.camera.position.set(camX, camY, camZ);
+        const lookDist = 14.0;
+        this.camera.setTarget(
+          new Vector3(
+            h.x + Math.sin(camYaw) * lookDist,
+            heroEntry.mesh.root.position.y + 1.48,
+            h.z - Math.cos(camYaw) * lookDist
+          )
+        );
+      }
+    }
+
+    this.ocean.update(elapsed, focusX, focusZ, this.camera.position, focusX, focusZ, heroHeading, heroSpeed);
+    this.windEffects.update(dt, elapsed, focusX, focusZ, heroHeading, heroSpeed, windDirRad, windSpeedKts);
+    this.markers.update(elapsed);
+    this.scene.render();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    window.removeEventListener('resize', this.handleResize);
+    this.audio.dispose();
+    this.pipeline?.dispose();
+    this.shadowGenerator?.dispose();
+    this.ocean?.dispose();
+    this.markers?.dispose();
+    this.windEffects?.dispose();
+    this.idleBoat?.dispose();
+    for (const entry of this.boats.values()) {
+      entry.mesh.dispose();
+    }
+    this.boats.clear();
+    this.scene?.dispose();
+    this.engine?.dispose();
+    this.canvas.remove();
+  }
+}

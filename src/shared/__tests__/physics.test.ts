@@ -1,0 +1,55 @@
+import { describe, expect, it } from 'vitest';
+import { createBoatPhysics, resolveCollisions, stepBoatPhysics } from '../physics.ts';
+
+describe('Optimist physics & right-of-way', () => {
+  it('reduces upwind leeway with daggerboard down and increases downwind speed with daggerboard up', () => {
+    // Upwind test (heading 48° off wind): lowered daggerboard (4) should drift less laterally than raised (0).
+    const upDown = createBoatPhysics('a', 0, 0, 0.84);
+    const upRaised = createBoatPhysics('b', 0, 0, 0.84);
+    upDown.daggerNotch = 4;
+    upDown.sailSheet = 0.25;
+    upRaised.daggerNotch = 0;
+    upRaised.sailSheet = 0.25;
+
+    for (let i = 0; i < 180; i++) {
+      stepBoatPhysics(upDown, { steer: 0, sheet: 0, daggerDelta: 0 }, 1 / 30, i / 30);
+      stepBoatPhysics(upRaised, { steer: 0, sheet: 0, daggerDelta: 0 }, 1 / 30, i / 30);
+    }
+    // Better upwind VMG (-z progress) when daggerboard is lowered.
+    expect(-upDown.z).toBeGreaterThan(-upRaised.z);
+
+    // Downwind test (heading PI): raised daggerboard (0) should be faster than lowered (4).
+    const dnRaised = createBoatPhysics('c', 0, 0, Math.PI);
+    const dnLowered = createBoatPhysics('d', 0, 0, Math.PI);
+    dnRaised.daggerNotch = 0;
+    dnRaised.sailSheet = 0.95;
+    dnLowered.daggerNotch = 4;
+    dnLowered.sailSheet = 0.95;
+
+    for (let i = 0; i < 180; i++) {
+      stepBoatPhysics(dnRaised, { steer: 0, sheet: 0, daggerDelta: 0 }, 1 / 30, i / 30);
+      stepBoatPhysics(dnLowered, { steer: 0, sheet: 0, daggerDelta: 0 }, 1 / 30, i / 30);
+    }
+    expect(dnRaised.speed).toBeGreaterThan(dnLowered.speed);
+    expect(Math.abs(upDown.heel)).toBeLessThanOrEqual(0.57);
+  });
+
+  it('arbitrates port vs starboard right-of-way and enforces 5s collision cooldown', () => {
+    const stbd = createBoatPhysics('stbd', 0, 0, -0.8);
+    stbd.awa = 0.8; // wind from starboard (starboard tack)
+    const port = createBoatPhysics('port', 1.2, 0, 0.8);
+    port.awa = -0.8; // wind from port (port tack)
+
+    const cooldowns = new Map<string, number>();
+    const first = resolveCollisions([stbd, port], cooldowns, 10000, 0, []);
+    expect(first).toHaveLength(1);
+    expect(first[0]?.offenderId).toBe('port');
+    expect(first[0]?.addedSeconds).toBe(15);
+
+    // Re-colliding within 5s should not re-penalize.
+    port.x = stbd.x + 1.0;
+    port.z = stbd.z;
+    const withinCooldown = resolveCollisions([stbd, port], cooldowns, 12000, 0, []);
+    expect(withinCooldown).toHaveLength(0);
+  });
+});

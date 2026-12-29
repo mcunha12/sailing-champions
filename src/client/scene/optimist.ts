@@ -1,0 +1,667 @@
+import {
+  Color3,
+  Mesh,
+  MeshBuilder,
+  PBRMaterial,
+  Quaternion,
+  Scene,
+  StandardMaterial,
+  TransformNode,
+  Vector3,
+  VertexBuffer,
+  VertexData
+} from '@babylonjs/core';
+import type { TelltaleState } from '../../shared/protocol.ts';
+import { sampleOceanWave } from '../../shared/waves.ts';
+import { createDacronSailTexture, createTeakWoodTexture } from './textures.ts';
+
+export interface OptimistVisualState {
+  x: number;
+  z: number;
+  heading: number;
+  speed: number;
+  heel: number;
+  pitch: number;
+  rudder: number;
+  sailAngle: number;
+  daggerNotch: number;
+  telltaleInner: TelltaleState;
+  telltaleOuter: TelltaleState;
+  luffAmount: number;
+  awa: number;
+  ghost: boolean;
+}
+
+interface PinnedTelltaleRibbon {
+  mesh: Mesh;
+  side: 'inner' | 'outer';
+  yNorm: number;
+  zNorm: number;
+  baseY: number;
+  baseZ: number;
+}
+
+const DRAFT_M = 0.14;
+const SAIL_LUFF_Z = 0.03;
+const SAIL_FOOT_Y = 0.02;
+const SAIL_WIDTH = 1.85;
+const SAIL_LUFF_H = 2.02;
+const SAIL_PEAK_LIFT = 0.34;
+const SAIL_LEECH_TAPER = 0.16;
+const TT_SEGMENTS = 6;
+const TT_LENGTH = 0.28;
+const TT_HALF_W = 0.011;
+
+function evalSailBase(zNorm: number, yNorm: number): { y: number; z: number } {
+  const y = SAIL_FOOT_Y + yNorm * SAIL_LUFF_H + yNorm * zNorm * SAIL_PEAK_LIFT;
+  const z = SAIL_LUFF_Z + zNorm * SAIL_WIDTH * (1 - SAIL_LEECH_TAPER * yNorm);
+  return { y, z };
+}
+
+function evalSailDeformX(
+  zNorm: number,
+  yNorm: number,
+  by: number,
+  bz: number,
+  bellySign: number,
+  bellyStrength: number,
+  luffAmount: number,
+  timeSeconds: number
+): number {
+  const camber =
+    Math.sin(zNorm * Math.PI) *
+    Math.sin(Math.min(1, yNorm * 0.92 + 0.08) * Math.PI) *
+    bellyStrength *
+    bellySign;
+  const flutter =
+    luffAmount > 0.05
+      ? Math.sin(timeSeconds * 24 + bz * 5.2 + by * 3.1) * 0.085 * luffAmount * Math.sin(zNorm * Math.PI)
+      : Math.sin(timeSeconds * 6 + by * 2.5) * 0.007 * zNorm;
+  return camber + flutter;
+}
+
+/**
+ * Builds a realistic flared, chined Optimist pram hull with rocker & open cockpit walls.
+ */
+function createFlaredOptimistHull(scene: Scene, name: string, mat: PBRMaterial): Mesh {
+  // 5 cross-sections from bow (-1.16) to stern (+1.16): [z, halfChine, halfGunwale, bottomY, topY]
+  const stations: Array<[number, number, number, number, number]> = [
+    [-1.16, 0.28, 0.42, 0.08, 0.56],
+    [-0.62, 0.40, 0.55, 0.01, 0.54],
+    [0.0, 0.44, 0.58, 0.0, 0.53],
+    [0.65, 0.42, 0.56, 0.01, 0.53],
+    [1.16, 0.37, 0.51, 0.06, 0.54]
+  ];
+
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  // Ring layout per station (4 vertices): 0=portTop, 1=portChine, 2=stbdChine, 3=stbdTop
+  for (const [z, hc, hg, by, ty] of stations) {
+    positions.push(-hg, ty, z);
+    positions.push(-hc, by, z);
+    positions.push(hc, by, z);
+    positions.push(hg, ty, z);
+  }
+
+  const pushQuad = (a: number, b: number, c: number, d: number) => {
+    indices.push(a, b, c, a, c, d);
+  };
+
+  for (let s = 0; s < stations.length - 1; s++) {
+    const i0 = s * 4;
+    const i1 = (s + 1) * 4;
+    // Port side outer
+    pushQuad(i0 + 0, i0 + 1, i1 + 1, i1 + 0);
+    // Bottom outer
+    pushQuad(i0 + 1, i0 + 2, i1 + 2, i1 + 1);
+    // Starboard side outer
+    pushQuad(i0 + 2, i0 + 3, i1 + 3, i1 + 2);
+  }
+
+  // Bow transom cap (station 0)
+  pushQuad(0, 3, 2, 1);
+  // Stern transom cap (station 4)
+  const last = (stations.length - 1) * 4;
+  pushQuad(last + 0, last + 1, last + 2, last + 3);
+
+  const normals: number[] = [];
+  VertexData.ComputeNormals(positions, indices, normals);
+  const vd = new VertexData();
+  vd.positions = positions;
+  vd.indices = indices;
+  vd.normals = normals;
+
+  const mesh = new Mesh(name, scene);
+  vd.applyToMesh(mesh);
+  mesh.material = mat;
+  return mesh;
+}
+
+function createPinnedRibbonMesh(scene: Scene, name: string, mat: StandardMaterial): Mesh {
+  const positions = new Float32Array((TT_SEGMENTS + 1) * 2 * 3);
+  const indices: number[] = [];
+  for (let i = 0; i < TT_SEGMENTS; i++) {
+    const a = i * 2;
+    const b = a + 1;
+    const c = a + 2;
+    const d = a + 3;
+    indices.push(a, c, b, b, c, d);
+  }
+  const normals = new Float32Array((TT_SEGMENTS + 1) * 2 * 3);
+  for (let i = 0; i < normals.length; i += 3) {
+    normals[i] = 1;
+    normals[i + 1] = 0;
+    normals[i + 2] = 0;
+  }
+  const vd = new VertexData();
+  vd.positions = positions;
+  vd.indices = indices;
+  vd.normals = normals;
+
+  const mesh = new Mesh(name, scene);
+  vd.applyToMesh(mesh, true);
+  mesh.material = mat;
+  return mesh;
+}
+
+export class OptimistBoatMesh {
+  readonly root: TransformNode;
+  readonly shadowMeshes: Mesh[] = [];
+  private readonly hullGroup: TransformNode;
+  private readonly boomPivot: TransformNode;
+  private readonly rudderPivot: TransformNode;
+  private readonly birutaPivot: TransformNode;
+  private readonly daggerBlade: Mesh;
+  private readonly sailMesh: Mesh;
+  private readonly sailBaseNorms: Array<{ zNorm: number; yNorm: number; by: number; bz: number }> = [];
+  private readonly telltales: PinnedTelltaleRibbon[] = [];
+  private readonly hullMat: PBRMaterial;
+  private readonly sailMat: PBRMaterial;
+
+  // 6-point spring-damper hydrostatic state for natural momentum & inertia on waves.
+  private heaveY: number | null = null;
+  private heaveVel = 0;
+  private wavePitch = 0;
+  private pitchVel = 0;
+  private waveRoll = 0;
+  private rollVel = 0;
+
+  constructor(scene: Scene, id: string, isHero: boolean, accentHex = '#1b4d6e') {
+    this.root = new TransformNode(`opti_root_${id}`, scene);
+    this.hullGroup = new TransformNode(`opti_hull_${id}`, scene);
+    this.hullGroup.parent = this.root;
+
+    this.hullMat = new PBRMaterial(`hullMat_${id}`, scene);
+    this.hullMat.albedoColor = Color3.FromHexString('#f5f7f9');
+    this.hullMat.roughness = 0.18;
+    this.hullMat.metallic = 0.03;
+    this.hullMat.backFaceCulling = false;
+
+    const trimMat = new PBRMaterial(`trimMat_${id}`, scene);
+    trimMat.albedoColor = Color3.FromHexString(isHero ? '#163f5c' : accentHex);
+    trimMat.roughness = 0.34;
+    trimMat.metallic = 0.08;
+
+    const teakTex = createTeakWoodTexture(scene, id);
+    const teakMat = new PBRMaterial(`teakMat_${id}`, scene);
+    teakMat.albedoTexture = teakTex;
+    teakMat.roughness = 0.56;
+    teakMat.metallic = 0.02;
+
+    const woodMat = new PBRMaterial(`woodMat_${id}`, scene);
+    woodMat.albedoTexture = teakTex;
+    woodMat.albedoColor = Color3.FromHexString('#e4bd87');
+    woodMat.roughness = 0.40;
+    woodMat.metallic = 0.02;
+
+    const metalMat = new PBRMaterial(`metalMat_${id}`, scene);
+    metalMat.albedoColor = Color3.FromHexString('#cbd5dd');
+    metalMat.roughness = 0.22;
+    metalMat.metallic = 0.85;
+
+    const darkRigMat = new PBRMaterial(`darkRigMat_${id}`, scene);
+    darkRigMat.albedoColor = Color3.FromHexString('#1e262c');
+    darkRigMat.roughness = 0.65;
+    darkRigMat.metallic = 0.1;
+
+    const bagMat = new PBRMaterial(`bagMat_${id}`, scene);
+    bagMat.albedoColor = Color3.FromHexString('#d65322');
+    bagMat.roughness = 0.42;
+    bagMat.metallic = 0.02;
+
+    // 1. Realistic flared, rockered Optimist pram hull shell (double-sided white fiberglass gelcoat).
+    const hullShell = createFlaredOptimistHull(scene, `hullShell_${id}`, this.hullMat);
+    hullShell.receiveShadows = true;
+    hullShell.parent = this.hullGroup;
+    this.shadowMeshes.push(hullShell);
+
+    // Slatted wooden floorboards (estrado de madeira) inside cockpit bottom.
+    for (let s = -2; s <= 2; s++) {
+      const slat = MeshBuilder.CreateBox(`slat_${id}_${s}`, { width: 0.11, height: 0.024, depth: 1.72 }, scene);
+      slat.position.set(s * 0.145, 0.11, 0.06);
+      slat.material = teakMat;
+      slat.receiveShadows = true;
+      slat.parent = this.hullGroup;
+    }
+
+    // Gunwale trim following the flared hull perimeter.
+    const railL = MeshBuilder.CreateBox(`railL_${id}`, { width: 0.08, height: 0.055, depth: 2.34 }, scene);
+    railL.position.set(-0.54, 0.545, 0);
+    railL.rotation.y = 0.035;
+    railL.material = trimMat;
+    railL.parent = this.hullGroup;
+
+    const railR = MeshBuilder.CreateBox(`railR_${id}`, { width: 0.08, height: 0.055, depth: 2.34 }, scene);
+    railR.position.set(0.54, 0.545, 0);
+    railR.rotation.y = -0.035;
+    railR.material = trimMat;
+    railR.parent = this.hullGroup;
+
+    const railBow = MeshBuilder.CreateBox(`railBow_${id}`, { width: 0.88, height: 0.06, depth: 0.09 }, scene);
+    railBow.position.set(0, 0.56, -1.16);
+    railBow.material = trimMat;
+    railBow.parent = this.hullGroup;
+
+    const railStern = MeshBuilder.CreateBox(`railStern_${id}`, { width: 1.06, height: 0.06, depth: 0.08 }, scene);
+    railStern.position.set(0, 0.545, 1.16);
+    railStern.material = trimMat;
+    railStern.parent = this.hullGroup;
+
+    // Invisible depth-only cockpit water-mask (Group 1) so transparent ocean (Group 2) NEVER leaks inside the hull!
+    const waterMaskMat = new StandardMaterial(`waterMaskMat_${id}`, scene);
+    waterMaskMat.disableColorWrite = true;
+    waterMaskMat.disableLighting = true;
+    waterMaskMat.backFaceCulling = false;
+    const waterMask = MeshBuilder.CreateBox(`waterMask_${id}`, { width: 0.94, height: 0.04, depth: 2.20 }, scene);
+    waterMask.position.set(0, 0.50, 0);
+    waterMask.material = waterMaskMat;
+    waterMask.renderingGroupId = 1;
+    waterMask.parent = this.hullGroup;
+
+    // Midship thwart bench + side knee braces.
+    const thwart = MeshBuilder.CreateBox(`thwart_${id}`, { width: 1.08, height: 0.045, depth: 0.25 }, scene);
+    thwart.position.set(0, 0.39, 0.08);
+    thwart.material = this.hullMat;
+    thwart.parent = this.hullGroup;
+
+    // 3 Optimist buoyancy airbags (port, starboard, bow) with dark retaining straps.
+    const bagLeft = MeshBuilder.CreateCylinder(`bagL_${id}`, { diameter: 0.22, height: 0.88, tessellation: 14 }, scene);
+    bagLeft.rotation.x = Math.PI / 2;
+    bagLeft.position.set(-0.37, 0.29, 0.36);
+    bagLeft.material = bagMat;
+    bagLeft.parent = this.hullGroup;
+
+    const bagRight = MeshBuilder.CreateCylinder(`bagR_${id}`, { diameter: 0.22, height: 0.88, tessellation: 14 }, scene);
+    bagRight.rotation.x = Math.PI / 2;
+    bagRight.position.set(0.37, 0.29, 0.36);
+    bagRight.material = bagMat;
+    bagRight.parent = this.hullGroup;
+
+    const bagBow = MeshBuilder.CreateCylinder(`bagBow_${id}`, { diameter: 0.20, height: 0.66, tessellation: 12 }, scene);
+    bagBow.rotation.z = Math.PI / 2;
+    bagBow.position.set(0, 0.28, -0.92);
+    bagBow.material = bagMat;
+    bagBow.parent = this.hullGroup;
+
+    // Central daggerboard trunk (caixa de bolina) + rubber slot + animated wooden daggerboard with top handle!
+    const trunk = MeshBuilder.CreateBox(`trunk_${id}`, { width: 0.13, height: 0.36, depth: 0.50 }, scene);
+    trunk.position.set(0, 0.28, -0.04);
+    trunk.material = this.hullMat;
+    trunk.parent = this.hullGroup;
+
+    const slotLip = MeshBuilder.CreateBox(`slotLip_${id}`, { width: 0.09, height: 0.015, depth: 0.42 }, scene);
+    slotLip.position.set(0, 0.465, -0.04);
+    slotLip.material = darkRigMat;
+    slotLip.parent = this.hullGroup;
+
+    this.daggerBlade = MeshBuilder.CreateBox(`dagger_${id}`, { width: 0.036, height: 0.98, depth: 0.34 }, scene);
+    this.daggerBlade.position.set(0, 0.28, -0.04);
+    this.daggerBlade.material = woodMat;
+    this.daggerBlade.parent = this.hullGroup;
+
+    const daggerHandle = MeshBuilder.CreateBox(`daggerHandle_${id}`, { width: 0.052, height: 0.04, depth: 0.39 }, scene);
+    daggerHandle.position.set(0, 0.49, 0);
+    daggerHandle.material = darkRigMat;
+    daggerHandle.parent = this.daggerBlade;
+
+    // Sculpted transom rudder + tiller + hiking extension stick.
+    this.rudderPivot = new TransformNode(`rudderPivot_${id}`, scene);
+    this.rudderPivot.position.set(0, 0.50, 1.18);
+    this.rudderPivot.parent = this.hullGroup;
+
+    const rudderBlade = MeshBuilder.CreateBox(`rudderBlade_${id}`, { width: 0.032, height: 0.82, depth: 0.27 }, scene);
+    rudderBlade.position.set(0, -0.35, 0.13);
+    rudderBlade.material = woodMat;
+    rudderBlade.parent = this.rudderPivot;
+
+    const tiller = MeshBuilder.CreateCylinder(`tiller_${id}`, { diameterTop: 0.030, diameterBottom: 0.038, height: 0.88, tessellation: 8 }, scene);
+    tiller.rotation.x = Math.PI / 2;
+    tiller.position.set(0, 0.09, -0.38);
+    tiller.material = metalMat;
+    tiller.parent = this.rudderPivot;
+
+    const extension = MeshBuilder.CreateCylinder(`tillerExt_${id}`, { diameter: 0.018, height: 0.62, tessellation: 8 }, scene);
+    extension.rotation.x = Math.PI / 2;
+    extension.rotation.z = 0.28;
+    extension.position.set(-0.14, 0.12, -0.78);
+    extension.material = darkRigMat;
+    extension.parent = this.rudderPivot;
+
+    // 2. Rigging: Mast (0, 0.14..2.92, -0.68) + Masthead Biruta + Boom + Mathematically Attached Sprit Pole!
+    const mastZ = -0.68;
+    const boomY = 0.72;
+    const mastTopY = boomY + SAIL_LUFF_H + 0.14; // 2.88m
+    const mastH = mastTopY - 0.12;
+    const mast = MeshBuilder.CreateCylinder(`mast_${id}`, { diameterTop: 0.044, diameterBottom: 0.060, height: mastH, tessellation: 12 }, scene);
+    mast.position.set(0, 0.12 + mastH / 2, mastZ);
+    mast.material = metalMat;
+    mast.parent = this.hullGroup;
+
+    // Masthead biruta (Windex wind vane) mounted directly on mast top.
+    const birutaPin = MeshBuilder.CreateCylinder(`birutaPin_${id}`, { diameter: 0.014, height: 0.22, tessellation: 8 }, scene);
+    birutaPin.position.set(0, mastTopY + 0.11, mastZ);
+    birutaPin.material = metalMat;
+    birutaPin.parent = this.hullGroup;
+
+    this.birutaPivot = new TransformNode(`birutaPivot_${id}`, scene);
+    this.birutaPivot.position.set(0, mastTopY + 0.22, mastZ);
+    this.birutaPivot.parent = this.hullGroup;
+
+    const birutaMat = new StandardMaterial(`birutaMat_${id}`, scene);
+    birutaMat.diffuseColor = Color3.FromHexString('#e6391e');
+    birutaMat.emissiveColor = Color3.FromHexString('#8a1c0c');
+    birutaMat.backFaceCulling = false;
+
+    const birutaShaft = MeshBuilder.CreateCylinder(`birutaShaft_${id}`, { diameter: 0.012, height: 0.44, tessellation: 8 }, scene);
+    birutaShaft.rotation.x = Math.PI / 2;
+    birutaShaft.position.set(0, 0, 0.03);
+    birutaShaft.material = metalMat;
+    birutaShaft.parent = this.birutaPivot;
+
+    const birutaHead = MeshBuilder.CreateCylinder(`birutaHead_${id}`, { diameterTop: 0, diameterBottom: 0.075, height: 0.15, tessellation: 3 }, scene);
+    birutaHead.rotation.x = -Math.PI / 2;
+    birutaHead.position.set(0, 0, -0.20);
+    birutaHead.material = birutaMat;
+    birutaHead.parent = this.birutaPivot;
+
+    const birutaTail = MeshBuilder.CreateBox(`birutaTail_${id}`, { width: 0.012, height: 0.12, depth: 0.18 }, scene);
+    birutaTail.position.set(0, 0.02, 0.18);
+    birutaTail.material = birutaMat;
+    birutaTail.parent = this.birutaPivot;
+
+    // Boom pivot at exact gooseneck on mast.
+    this.boomPivot = new TransformNode(`boomPivot_${id}`, scene);
+    this.boomPivot.position.set(0, boomY, mastZ);
+    this.boomPivot.parent = this.hullGroup;
+
+    const boomLen = SAIL_LUFF_Z + SAIL_WIDTH + 0.06;
+    const boom = MeshBuilder.CreateCylinder(`boom_${id}`, { diameter: 0.042, height: boomLen, tessellation: 10 }, scene);
+    boom.rotation.x = Math.PI / 2;
+    boom.position.set(0, 0, boomLen / 2);
+    boom.material = metalMat;
+    boom.parent = this.boomPivot;
+
+    // Mast lacing ties (6 rings connecting luff of sail cleanly to mast).
+    for (let r = 0; r < 6; r++) {
+      const ry = SAIL_FOOT_Y + 0.12 + (r / 5) * (SAIL_LUFF_H - 0.16);
+      const tie = MeshBuilder.CreateTorus(`tie_${id}_${r}`, { diameter: 0.072, thickness: 0.011, tessellation: 10 }, scene);
+      tie.position.set(0, ry, 0.015);
+      tie.material = darkRigMat;
+      tie.parent = this.boomPivot;
+    }
+
+    // Diagonal sprit pole (espicha) mathematically anchored from mast snotter to exact Peak corner!
+    const peakCorner = evalSailBase(1.0, 1.0);
+    const spritStart = new Vector3(0.026, 0.46, 0.02);
+    const spritEnd = new Vector3(0.026, peakCorner.y, peakCorner.z);
+    const spritVec = spritEnd.subtract(spritStart);
+    const spritLen = spritVec.length();
+    const sprit = MeshBuilder.CreateCylinder(`sprit_${id}`, { diameter: 0.028, height: spritLen, tessellation: 8 }, scene);
+    sprit.position.copyFrom(spritStart.add(spritEnd).scale(0.5));
+    const spritQuat = new Quaternion();
+    Quaternion.FromUnitVectorsToRef(Vector3.Up(), spritVec.normalize(), spritQuat);
+    sprit.rotationQuaternion = spritQuat;
+    sprit.material = metalMat;
+    sprit.parent = this.boomPivot;
+
+    // 3. 100% Opaque curved Dacron sail mesh anchored directly to Tack, Clew, Throat & Peak!
+    this.sailMesh = MeshBuilder.CreateGround(
+      `sail_${id}`,
+      { width: 1, height: 1, subdivisions: 14, updatable: true },
+      scene
+    );
+    const pos = this.sailMesh.getVerticesData(VertexBuffer.PositionKind)!;
+    for (let i = 0; i < pos.length; i += 3) {
+      const zNorm = Math.max(0, Math.min(1, (pos[i] ?? 0) + 0.5));
+      const yNorm = Math.max(0, Math.min(1, (pos[i + 2] ?? 0) + 0.5));
+      const { y, z } = evalSailBase(zNorm, yNorm);
+      this.sailBaseNorms.push({ zNorm, yNorm, by: y, bz: z });
+      pos[i] = 0;
+      pos[i + 1] = y;
+      pos[i + 2] = z;
+    }
+    this.sailMesh.updateVerticesData(VertexBuffer.PositionKind, pos);
+    this.sailMesh.createNormals(true);
+
+    const sailNum = isHero ? 'BRA 412' : `BRA ${300 + (id.charCodeAt(0) % 90)}`;
+    this.sailMat = new PBRMaterial(`sailMat_${id}`, scene);
+    this.sailMat.albedoTexture = createDacronSailTexture(scene, sailNum);
+    this.sailMat.roughness = 0.50;
+    this.sailMat.metallic = 0.0;
+    this.sailMat.backFaceCulling = false;
+    this.sailMat.transparencyMode = PBRMaterial.PBRMATERIAL_OPAQUE;
+    this.sailMat.alpha = 1.0;
+    this.sailMesh.material = this.sailMat;
+    this.sailMesh.receiveShadows = true;
+    this.sailMesh.parent = this.boomPivot;
+    this.shadowMeshes.push(this.sailMesh, mast, boom);
+
+    // 4. True pinned flexible 6-segment telltale ribbons (fitinhas) glued to the sail at vertex 0!
+    const redMat = new StandardMaterial(`ttRed_${id}`, scene);
+    redMat.emissiveColor = Color3.FromHexString('#e03422');
+    redMat.diffuseColor = Color3.FromHexString('#e03422');
+    redMat.disableLighting = true;
+    redMat.backFaceCulling = false;
+
+    const greenMat = new StandardMaterial(`ttGreen_${id}`, scene);
+    greenMat.emissiveColor = Color3.FromHexString('#179e59');
+    greenMat.diffuseColor = Color3.FromHexString('#179e59');
+    greenMat.disableLighting = true;
+    greenMat.backFaceCulling = false;
+
+    const yNorms = [0.28, 0.52, 0.76];
+    const zNormPin = 0.22;
+    for (let hIdx = 0; hIdx < yNorms.length; hIdx++) {
+      const yNorm = yNorms[hIdx]!;
+      const pt = evalSailBase(zNormPin, yNorm);
+
+      const innerMesh = createPinnedRibbonMesh(scene, `ttIn_${id}_${hIdx}`, redMat);
+      innerMesh.parent = this.boomPivot;
+      this.telltales.push({ mesh: innerMesh, side: 'inner', yNorm, zNorm: zNormPin, baseY: pt.y, baseZ: pt.z });
+
+      const outerMesh = createPinnedRibbonMesh(scene, `ttOut_${id}_${hIdx}`, greenMat);
+      outerMesh.parent = this.boomPivot;
+      this.telltales.push({ mesh: outerMesh, side: 'outer', yNorm, zNorm: zNormPin, baseY: pt.y, baseZ: pt.z });
+    }
+  }
+
+  setVisible(visible: boolean): void {
+    this.root.setEnabled(visible);
+  }
+
+  update(state: OptimistVisualState, timeSeconds: number, dtSeconds = 1 / 60): void {
+    const dt = Math.min(0.05, Math.max(0.001, dtSeconds));
+
+    // 6-point spring-damper hydrostatic buoyancy for realistic wave momentum & inertia.
+    const fwdX = Math.sin(state.heading);
+    const fwdZ = -Math.cos(state.heading);
+    const rightX = Math.cos(state.heading);
+    const rightZ = Math.sin(state.heading);
+
+    const hBP = sampleOceanWave(state.x + fwdX * 1.05 - rightX * 0.42, state.z + fwdZ * 1.05 - rightZ * 0.42, timeSeconds).height;
+    const hBS = sampleOceanWave(state.x + fwdX * 1.05 + rightX * 0.42, state.z + fwdZ * 1.05 + rightZ * 0.42, timeSeconds).height;
+    const hMP = sampleOceanWave(state.x - rightX * 0.52, state.z - rightZ * 0.52, timeSeconds).height;
+    const hMS = sampleOceanWave(state.x + rightX * 0.52, state.z + rightZ * 0.52, timeSeconds).height;
+    const hSP = sampleOceanWave(state.x - fwdX * 1.05 - rightX * 0.44, state.z - fwdZ * 1.05 - rightZ * 0.44, timeSeconds).height;
+    const hSS = sampleOceanWave(state.x - fwdX * 1.05 + rightX * 0.44, state.z - fwdZ * 1.05 + rightZ * 0.44, timeSeconds).height;
+
+    const hBow = (hBP + hBS) * 0.5;
+    const hStern = (hSP + hSS) * 0.5;
+    const hPort = (hBP + hMP + hSP) / 3;
+    const hStbd = (hBS + hMS + hSS) / 3;
+    const hAvg = (hBP + hBS + hMP + hMS + hSP + hSS) / 6;
+    const hMax = Math.max(hBP, hBS, hMP, hMS, hSP, hSS);
+
+    // Slight dynamic planing lift at higher boat speeds.
+    const planingLift = Math.min(0.06, Math.max(0, (state.speed - 2.0) * 0.02));
+    const targetY = hAvg * 0.74 + hMax * 0.26 - DRAFT_M + planingLift;
+
+    if (this.heaveY === null) {
+      this.heaveY = targetY;
+      this.heaveVel = 0;
+    } else {
+      const heaveAcc = (targetY - this.heaveY) * 42.0 - this.heaveVel * 9.5;
+      this.heaveVel += heaveAcc * dt;
+      this.heaveY += this.heaveVel * dt;
+    }
+
+    const pitchTarget = Math.atan2(hBow - hStern, 2.1);
+    const pitchAcc = (pitchTarget - this.wavePitch) * 32.0 - this.pitchVel * 8.0;
+    this.pitchVel += pitchAcc * dt;
+    this.wavePitch += this.pitchVel * dt;
+
+    const rollTarget = Math.atan2(hPort - hStbd, 1.0);
+    const rollAcc = (rollTarget - this.waveRoll) * 30.0 - this.rollVel * 7.8;
+    this.rollVel += rollAcc * dt;
+    this.waveRoll += this.rollVel * dt;
+
+    this.root.position.set(state.x, this.heaveY, state.z);
+    this.root.rotation.set(0, -state.heading, 0);
+
+    const totalHeel = Math.max(-0.46, Math.min(0.46, state.heel * 0.78 + this.waveRoll * 0.65));
+    const totalPitch = Math.max(-0.32, Math.min(0.32, this.wavePitch * 0.90));
+    this.hullGroup.rotation.set(totalPitch, 0, -totalHeel);
+
+    this.rudderPivot.rotation.y = -state.rudder * 0.9;
+
+    // 5-notch daggerboard vertical travel (0 = raised high out of trunk, 4 = lowered deep).
+    const daggerDepth = state.daggerNotch / 4;
+    this.daggerBlade.position.y = 0.72 - daggerDepth * 0.54;
+
+    // Boom & sail swing to leeward matching heel direction.
+    this.boomPivot.rotation.y = state.sailAngle;
+
+    // Masthead biruta points into live apparent wind with gentle gust shimmer.
+    const birutaFlutter = Math.sin(timeSeconds * 11.5) * 0.035;
+    this.birutaPivot.rotation.y = -state.awa + birutaFlutter;
+
+    // Update curved Dacron sail vertices.
+    const pos = this.sailMesh.getVerticesData(VertexBuffer.PositionKind);
+    const bellySign = state.sailAngle >= 0 ? 1 : -1;
+    const bellyStrength = (1 - state.luffAmount * 0.72) * 0.24;
+    if (pos) {
+      for (let i = 0; i < this.sailBaseNorms.length; i++) {
+        const info = this.sailBaseNorms[i]!;
+        const dx = evalSailDeformX(
+          info.zNorm,
+          info.yNorm,
+          info.by,
+          info.bz,
+          bellySign,
+          bellyStrength,
+          state.luffAmount,
+          timeSeconds
+        );
+        pos[i * 3] = dx;
+        pos[i * 3 + 1] = info.by;
+        pos[i * 3 + 2] = info.bz;
+      }
+      this.sailMesh.updateVerticesData(VertexBuffer.PositionKind, pos);
+      this.sailMesh.createNormals(true);
+    }
+
+    // Update 6-segment pinned telltale ribbons: vertex 0 stays glued to sail, tail trails & flutters naturally!
+    for (let idx = 0; idx < this.telltales.length; idx++) {
+      const tt = this.telltales[idx]!;
+      const ttState = tt.side === 'inner' ? state.telltaleInner : state.telltaleOuter;
+      const sideSign = tt.side === 'inner' ? -1 : 1;
+      const ribbonPos = tt.mesh.getVerticesData(VertexBuffer.PositionKind);
+      if (!ribbonPos) continue;
+
+      const minClearance = 0.024;
+      const pinX =
+        evalSailDeformX(
+          tt.zNorm,
+          tt.yNorm,
+          tt.baseY,
+          tt.baseZ,
+          bellySign,
+          bellyStrength,
+          state.luffAmount,
+          timeSeconds
+        ) +
+        sideSign * minClearance;
+
+      for (let s = 0; s <= TT_SEGMENTS; s++) {
+        const frac = s / TT_SEGMENTS; // 0 = pinned on sail, 1 = free trailing tip
+        const bend = frac * frac;
+        const z = tt.baseZ + frac * TT_LENGTH;
+        const zNormSample = Math.min(1, tt.zNorm + (frac * TT_LENGTH) / SAIL_WIDTH);
+        const rawSailX = evalSailDeformX(
+          zNormSample,
+          tt.yNorm,
+          tt.baseY,
+          z,
+          bellySign,
+          bellyStrength,
+          state.luffAmount,
+          timeSeconds
+        );
+        const safeSailX = rawSailX + sideSign * minClearance;
+
+        let x = frac === 0 ? pinX : safeSailX;
+        let y = tt.baseY;
+
+        if (ttState === 'streaming') {
+          x += sideSign * (0.008 + Math.abs(Math.sin(timeSeconds * 14 - frac * 4.5 + idx)) * 0.008) * bend;
+          y += Math.cos(timeSeconds * 11 - frac * 3.8 + idx) * 0.006 * bend;
+        } else if (ttState === 'luffing') {
+          x += sideSign * (0.045 + Math.abs(Math.sin(timeSeconds * 26 - frac * 5.5 + idx * 1.9)) * 0.065) * bend;
+          y += (0.11 + Math.cos(timeSeconds * 22 - frac * 4.8 + idx) * 0.055) * bend;
+        } else {
+          x += sideSign * (0.032 + Math.abs(Math.sin(timeSeconds * 12 - frac * 3.5 + idx)) * 0.035) * bend;
+          y += (-0.15 + Math.sin(timeSeconds * 10 - frac * 3.0 + idx) * 0.030) * bend;
+        }
+
+        // Hard clamp so telltales NEVER cross through the sail surface to the opposite side!
+        if (sideSign < 0) {
+          x = Math.min(x, safeSailX);
+        } else {
+          x = Math.max(x, safeSailX);
+        }
+
+        const vTop = s * 2 * 3;
+        const vBot = (s * 2 + 1) * 3;
+        ribbonPos[vTop] = x;
+        ribbonPos[vTop + 1] = y + TT_HALF_W;
+        ribbonPos[vTop + 2] = z;
+
+        ribbonPos[vBot] = x;
+        ribbonPos[vBot + 1] = y - TT_HALF_W;
+        ribbonPos[vBot + 2] = z;
+      }
+
+      tt.mesh.updateVerticesData(VertexBuffer.PositionKind, ribbonPos);
+    }
+
+    this.hullMat.transparencyMode = state.ghost ? PBRMaterial.PBRMATERIAL_ALPHABLEND : PBRMaterial.PBRMATERIAL_OPAQUE;
+    this.hullMat.alpha = state.ghost ? 0.46 : 1.0;
+    this.sailMat.transparencyMode = state.ghost ? PBRMaterial.PBRMATERIAL_ALPHABLEND : PBRMaterial.PBRMATERIAL_OPAQUE;
+    this.sailMat.alpha = state.ghost ? 0.42 : 1.0;
+  }
+
+  dispose(): void {
+    this.root.dispose(false, true);
+  }
+}
