@@ -6,7 +6,7 @@ import {
   type RoomStateSnapshot,
   type ServerMessage
 } from '../../shared/protocol.ts';
-import { RoomManager } from '../../server/roomManager.ts';
+import { WebRtcRoomTransport } from './webrtcTransport.ts';
 
 export type ConnectionStatus = 'connected' | 'reconnecting' | 'lost';
 
@@ -19,6 +19,12 @@ export interface NetCallbacks {
   onConnectionStatus: (status: ConnectionStatus) => void;
 }
 
+/**
+ * Dual-mode multiplayer transport:
+ * - On localhost (or when VITE_WS_URL is set): connects to the Node WebSocket server.
+ * - On Vercel (or any static host without VITE_WS_URL): uses 100% browser-native WebRTC
+ *   Host-Authoritative Star Topology (up to 20 players directly on Vercel, zero extra servers!).
+ */
 export class GameNetClient {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
@@ -27,44 +33,38 @@ export class GameNetClient {
   private pendingQueue: ClientMessage[] = [];
   private closedManually = false;
   private readonly callbacks: NetCallbacks;
-
-  // In-browser fallback when hosted statically (e.g., Vercel without VITE_WS_URL).
-  private localMode = false;
-  private localManager: RoomManager | null = null;
-  private localPlayerId: string | null = null;
-  private localLoopTimer: number | null = null;
-  private localLastMs = 0;
+  private readonly useWebRtc: boolean;
+  private webrtc: WebRtcRoomTransport | null = null;
 
   constructor(callbacks: NetCallbacks) {
     this.callbacks = callbacks;
+    const configuredWs = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
+    const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    this.useWebRtc = !configuredWs && !isLocalhost;
   }
 
   connect(): void {
-    if (this.localMode) return;
+    if (this.useWebRtc) {
+      if (!this.webrtc) {
+        this.webrtc = new WebRtcRoomTransport(this.callbacks);
+      }
+      this.callbacks.onConnectionStatus('connected');
+      return;
+    }
+
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
     this.closedManually = false;
 
-    const configuredWs = (import.meta.env['VITE_WS_URL'] as string | undefined)?.trim();
+    const configuredWs = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = configuredWs && configuredWs.length > 0 ? configuredWs : `${proto}//${window.location.host}/ws`;
 
-    // On static hosts (like Vercel) without VITE_WS_URL, switch cleanly to in-browser simulation if WS fails.
-    const isStaticHost = !configuredWs && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1';
-
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(url);
-    } catch {
-      if (isStaticHost) this.enableLocalFallback();
-      return;
-    }
+    const ws = new WebSocket(url);
     this.ws = ws;
 
-    let opened = false;
     ws.onopen = () => {
-      opened = true;
       this.clearTimers();
       this.callbacks.onConnectionStatus('connected');
       if (this.lastSession) {
@@ -100,12 +100,7 @@ export class GameNetClient {
 
     ws.onclose = () => {
       this.ws = null;
-      if (this.closedManually) return;
-      if (!opened && isStaticHost) {
-        this.enableLocalFallback();
-        return;
-      }
-      if (!this.lastSession) return;
+      if (this.closedManually || !this.lastSession) return;
       this.callbacks.onConnectionStatus('reconnecting');
       if (this.lostTimer === null) {
         this.lostTimer = window.setTimeout(() => {
@@ -119,8 +114,9 @@ export class GameNetClient {
   }
 
   send(msg: ClientMessage): void {
-    if (this.localMode) {
-      this.handleLocalMessage(msg);
+    if (this.useWebRtc) {
+      if (!this.webrtc) this.webrtc = new WebRtcRoomTransport(this.callbacks);
+      this.webrtc.send(msg);
       return;
     }
     if (msg.type === 'leave_room') {
@@ -135,10 +131,8 @@ export class GameNetClient {
   }
 
   sendInput(input: BoatInput): void {
-    if (this.localMode) {
-      if (this.localManager && this.localPlayerId) {
-        this.localManager.setInput(this.localPlayerId, input);
-      }
+    if (this.useWebRtc) {
+      this.webrtc?.sendInput(input);
       return;
     }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -147,7 +141,10 @@ export class GameNetClient {
   }
 
   retryReconnect(): void {
-    if (this.localMode) return;
+    if (this.useWebRtc) {
+      this.webrtc?.retryReconnect();
+      return;
+    }
     this.clearTimers();
     this.callbacks.onConnectionStatus('reconnecting');
     this.connect();
@@ -155,7 +152,6 @@ export class GameNetClient {
 
   clearSession(): void {
     this.lastSession = null;
-    this.localPlayerId = null;
     this.clearTimers();
     this.callbacks.onConnectionStatus('connected');
   }
@@ -163,83 +159,10 @@ export class GameNetClient {
   dispose(): void {
     this.closedManually = true;
     this.clearTimers();
-    if (this.localLoopTimer !== null) {
-      window.clearInterval(this.localLoopTimer);
-      this.localLoopTimer = null;
-    }
+    this.webrtc?.dispose();
+    this.webrtc = null;
     this.ws?.close();
     this.ws = null;
-  }
-
-  private enableLocalFallback(): void {
-    if (this.localMode) return;
-    this.localMode = true;
-    this.localManager = new RoomManager();
-    this.localLastMs = performance.now();
-    this.callbacks.onConnectionStatus('connected');
-
-    this.localLoopTimer = window.setInterval(() => {
-      if (!this.localManager || !this.localPlayerId) return;
-      const nowMs = performance.now();
-      const dt = Math.min(0.05, Math.max(0.005, (nowMs - this.localLastMs) / 1000));
-      this.localLastMs = nowMs;
-      const events = this.localManager.tick(dt, Date.now());
-      for (const p of events.penalties) {
-        this.callbacks.onPenalty(p.event);
-      }
-      const code = this.localManager.getRoomCodeForPlayer(this.localPlayerId);
-      if (code) {
-        const snap = this.localManager.getRoomSnapshot(code);
-        if (snap && (snap.phase === 'pre_start' || snap.phase === 'racing' || snap.phase === 'finished')) {
-          this.callbacks.onState(snap);
-        }
-      }
-    }, 33);
-
-    while (this.pendingQueue.length > 0) {
-      const next = this.pendingQueue.shift();
-      if (next) this.handleLocalMessage(next);
-    }
-  }
-
-  private handleLocalMessage(msg: ClientMessage): void {
-    const rm = this.localManager;
-    if (!rm) return;
-
-    if (msg.type === 'create_room') {
-      const res = rm.createRoom(msg.nick);
-      if (!res.ok) {
-        this.callbacks.onError(res.code, res.message);
-        return;
-      }
-      this.localPlayerId = res.playerId;
-      this.callbacks.onWelcome(res.playerId, res.state);
-      return;
-    }
-    if (msg.type === 'join_room') {
-      const res = rm.joinRoom(msg.code, msg.nick);
-      if (!res.ok) {
-        this.callbacks.onError(res.code, res.message);
-        return;
-      }
-      this.localPlayerId = res.playerId;
-      this.callbacks.onWelcome(res.playerId, res.state);
-      return;
-    }
-    if (!this.localPlayerId) return;
-    if (msg.type === 'toggle_ready') {
-      const res = rm.toggleReady(this.localPlayerId);
-      if (res) this.callbacks.onState(res.state);
-    } else if (msg.type === 'force_init') {
-      const res = rm.forceInit(this.localPlayerId);
-      if (res) this.callbacks.onState(res.state);
-    } else if (msg.type === 'new_race') {
-      const res = rm.newRace(this.localPlayerId);
-      if (res) this.callbacks.onState(res.state);
-    } else if (msg.type === 'leave_room') {
-      rm.leaveRoom(this.localPlayerId);
-      this.localPlayerId = null;
-    }
   }
 
   private sendRaw(msg: ClientMessage): void {

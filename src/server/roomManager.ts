@@ -522,6 +522,8 @@ export class RoomManager {
       telltaleInner: p.physics.telltaleInner,
       telltaleOuter: p.physics.telltaleOuter,
       luffAmount: Number(p.physics.luffAmount.toFixed(2)),
+      sailEfficiency: Number(p.physics.sailEfficiency.toFixed(2)),
+      speedRatio: Number(p.physics.speedRatio.toFixed(2)),
       awa: Number(p.physics.awa.toFixed(3)),
       nextMark: p.course.nextMark,
       ocs: p.course.ocs,

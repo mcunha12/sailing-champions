@@ -83,6 +83,7 @@ export class WindAndSprayEffects {
     boatZ: number,
     boatHeading: number,
     boatSpeed: number,
+    speedRatio: number,
     windFromRad: number,
     windSpeedKts: number
   ): void {
@@ -92,13 +93,15 @@ export class WindAndSprayEffects {
     const windSpeedMs = Math.max(2.5, windSpeedKts * 0.5144);
     const streakYaw = Math.atan2(wx, wz);
 
-    // Move delicate wind streaks around the active boat so player feels wind direction & gusts.
+    // Wind streaks intensify in opacity & length with wind strength + boat utilization (speedRatio).
+    const intensity = Math.min(1, Math.max(0.15, (windSpeedKts / 16) * 0.65 + speedRatio * 0.45));
+    this.streakMat.alpha = 0.10 + intensity * 0.24;
+
     const box = 44;
     const half = box * 0.5;
     for (const s of this.streaks) {
-      s.ox += wx * windSpeedMs * s.speedMul * dt;
-      s.oz += wz * windSpeedMs * s.speedMul * dt;
-      // Wrap around boat box.
+      s.ox += wx * (windSpeedMs + boatSpeed * 0.45) * s.speedMul * dt;
+      s.oz += wz * (windSpeedMs + boatSpeed * 0.45) * s.speedMul * dt;
       if (s.ox > half) s.ox -= box;
       if (s.ox < -half) s.ox += box;
       if (s.oz > half) s.oz -= box;
@@ -107,18 +110,20 @@ export class WindAndSprayEffects {
       const x = boatX + s.ox;
       const z = boatZ + s.oz;
       const waveY = sampleOceanWave(x, z, timeSeconds).height;
-      s.mesh.position.set(x, waveY + s.oy + Math.sin(timeSeconds * 2 + s.phase) * 0.15, z);
+      s.mesh.position.set(x, waveY + s.oy + Math.sin(timeSeconds * 2 + s.phase) * 0.12, z);
       s.mesh.rotation.y = streakYaw;
+      s.mesh.scaling.z = 0.75 + intensity * 0.85;
     }
 
-    // Spawn bow spray droplets when moving > 1.3 m/s.
+    // Bow spray kicks up noticeably as boat approaches 60%..100% of the day's max speed!
     const fwdX = Math.sin(boatHeading);
     const fwdZ = -Math.cos(boatHeading);
     const rightX = Math.cos(boatHeading);
     const rightZ = Math.sin(boatHeading);
 
-    if (boatSpeed > 1.3) {
-      this.spawnAccum += dt * (boatSpeed * 12);
+    if (speedRatio > 0.42 && boatSpeed > 1.1) {
+      const sprayIntensity = Math.min(1.5, (speedRatio - 0.35) * 1.8);
+      this.spawnAccum += dt * (sprayIntensity * 34);
       while (this.spawnAccum >= 1) {
         this.spawnAccum -= 1;
         const drop = this.sprays.find((d) => d.life <= 0);
@@ -130,10 +135,10 @@ export class WindAndSprayEffects {
         drop.x = bx;
         drop.y = by;
         drop.z = bz;
-        drop.vx = rightX * side * (0.9 + Math.random() * 1.1) + fwdX * boatSpeed * 0.35;
-        drop.vy = 0.8 + Math.random() * 0.9 * Math.min(1.5, boatSpeed / 2.8);
-        drop.vz = rightZ * side * (0.9 + Math.random() * 1.1) + fwdZ * boatSpeed * 0.35;
-        drop.maxLife = 0.32 + Math.random() * 0.26;
+        drop.vx = rightX * side * (0.8 + Math.random() * 1.2 * sprayIntensity) + fwdX * boatSpeed * 0.35;
+        drop.vy = 0.75 + Math.random() * 0.95 * sprayIntensity;
+        drop.vz = rightZ * side * (0.8 + Math.random() * 1.2 * sprayIntensity) + fwdZ * boatSpeed * 0.35;
+        drop.maxLife = 0.30 + Math.random() * 0.28;
         drop.life = drop.maxLife;
         drop.mesh.setEnabled(true);
       }

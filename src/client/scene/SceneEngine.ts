@@ -179,6 +179,8 @@ export class SceneEngine {
         telltaleInner: b.telltaleInner,
         telltaleOuter: b.telltaleOuter,
         luffAmount: b.luffAmount,
+        sailEfficiency: b.sailEfficiency,
+        speedRatio: b.speedRatio,
         awa: b.awa,
         ghost: b.ghost
       };
@@ -227,6 +229,7 @@ export class SceneEngine {
     let focusZ = 22;
     let heroHeading = -0.42;
     let heroSpeed = 0.8;
+    let heroSpeedRatio = 0.2;
     const windDirRad = this.latestState?.windDirRad ?? 0;
     const windSpeedKts = this.latestState?.windSpeedKts ?? 12;
 
@@ -245,6 +248,8 @@ export class SceneEngine {
           telltaleInner: 'streaming',
           telltaleOuter: 'streaming',
           luffAmount: 0.08,
+          sailEfficiency: 0.88,
+          speedRatio: 0.2,
           awa: 0.72,
           ghost: false
         },
@@ -271,6 +276,8 @@ export class SceneEngine {
         c.telltaleInner = t.telltaleInner;
         c.telltaleOuter = t.telltaleOuter;
         c.luffAmount += (t.luffAmount - c.luffAmount) * smooth;
+        c.sailEfficiency += (t.sailEfficiency - c.sailEfficiency) * smooth;
+        c.speedRatio += (t.speedRatio - c.speedRatio) * smooth;
         c.awa = lerpAngle(c.awa, t.awa, smooth);
         c.ghost = t.ghost;
         entry.mesh.update(c, elapsed, dt);
@@ -283,6 +290,7 @@ export class SceneEngine {
         focusZ = h.z;
         heroHeading = h.heading;
         heroSpeed = h.speed;
+        heroSpeedRatio = h.speedRatio;
 
         const targetLookYaw =
           this.lookDir === 'left'
@@ -294,8 +302,8 @@ export class SceneEngine {
                 : 0;
         this.lookYawCurrent = lerpAngle(this.lookYawCurrent, targetLookYaw, Math.min(1, dt * 10));
 
-        // Dynamic speed-reactive FOV (subtle widening when accelerating/planing).
-        const targetFov = 0.92 + Math.min(0.14, Math.max(0, (h.speed - 0.8) * 0.032));
+        // Dynamic speed-reactive FOV driven by % of the day's max speed (speedRatio).
+        const targetFov = 0.92 + Math.min(0.15, Math.max(0, (h.speedRatio - 0.25) * 0.16));
         this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 4);
 
         const camYaw = h.heading + this.lookYawCurrent;
@@ -316,8 +324,8 @@ export class SceneEngine {
       }
     }
 
-    this.ocean.update(elapsed, focusX, focusZ, this.camera.position, focusX, focusZ, heroHeading, heroSpeed);
-    this.windEffects.update(dt, elapsed, focusX, focusZ, heroHeading, heroSpeed, windDirRad, windSpeedKts);
+    this.ocean.update(elapsed, focusX, focusZ, this.camera.position, focusX, focusZ, heroHeading, heroSpeed, heroSpeedRatio);
+    this.windEffects.update(dt, elapsed, focusX, focusZ, heroHeading, heroSpeed, heroSpeedRatio, windDirRad, windSpeedKts);
     this.markers.update(elapsed);
     this.scene.render();
   }

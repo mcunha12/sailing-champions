@@ -13,7 +13,7 @@ import {
 } from '@babylonjs/core';
 import type { TelltaleState } from '../../shared/protocol.ts';
 import { sampleOceanWave } from '../../shared/waves.ts';
-import { createDacronSailTexture, createTeakWoodTexture } from './textures.ts';
+import { createDacronSailTexture, createNonSlipDeckTexture, createTeakWoodTexture } from './textures.ts';
 
 export interface OptimistVisualState {
   x: number;
@@ -28,6 +28,8 @@ export interface OptimistVisualState {
   telltaleInner: TelltaleState;
   telltaleOuter: TelltaleState;
   luffAmount: number;
+  sailEfficiency: number;
+  speedRatio: number;
   awa: number;
   ghost: boolean;
 }
@@ -230,20 +232,45 @@ export class OptimistBoatMesh {
     bagMat.roughness = 0.42;
     bagMat.metallic = 0.02;
 
+    const deckMat = new PBRMaterial(`deckMat_${id}`, scene);
+    deckMat.albedoTexture = createNonSlipDeckTexture(scene, id);
+    deckMat.roughness = 0.72;
+    deckMat.metallic = 0.02;
+
     // 1. Realistic flared, rockered Optimist pram hull shell (double-sided white fiberglass gelcoat).
     const hullShell = createFlaredOptimistHull(scene, `hullShell_${id}`, this.hullMat);
     hullShell.receiveShadows = true;
     hullShell.parent = this.hullGroup;
     this.shadowMeshes.push(hullShell);
 
-    // Slatted wooden floorboards (estrado de madeira) inside cockpit bottom.
+    // Non-slip beige cockpit sole + slatted teak floorboards + black webbing hiking straps (GybeForce detail!).
+    const cockpitSole = MeshBuilder.CreateBox(`sole_${id}`, { width: 0.78, height: 0.02, depth: 1.92 }, scene);
+    cockpitSole.position.set(0, 0.095, 0.04);
+    cockpitSole.material = deckMat;
+    cockpitSole.receiveShadows = true;
+    cockpitSole.parent = this.hullGroup;
+
     for (let s = -2; s <= 2; s++) {
-      const slat = MeshBuilder.CreateBox(`slat_${id}_${s}`, { width: 0.11, height: 0.024, depth: 1.72 }, scene);
-      slat.position.set(s * 0.145, 0.11, 0.06);
+      const slat = MeshBuilder.CreateBox(`slat_${id}_${s}`, { width: 0.10, height: 0.022, depth: 1.66 }, scene);
+      slat.position.set(s * 0.145, 0.115, 0.06);
       slat.material = teakMat;
       slat.receiveShadows = true;
       slat.parent = this.hullGroup;
     }
+
+    // Black webbing hiking straps (alças de escora) anchored fore-aft inside cockpit.
+    for (const sideX of [-0.21, 0.21]) {
+      const strap = MeshBuilder.CreateBox(`strap_${id}_${sideX}`, { width: 0.055, height: 0.014, depth: 0.92 }, scene);
+      strap.position.set(sideX, 0.175, 0.50);
+      strap.material = darkRigMat;
+      strap.parent = this.hullGroup;
+    }
+
+    // Center mainsheet ratchet block (moitão) + braided mainsheet line up to the boom.
+    const deckBlock = MeshBuilder.CreateCylinder(`deckBlock_${id}`, { diameter: 0.07, height: 0.06, tessellation: 10 }, scene);
+    deckBlock.position.set(0, 0.16, 0.34);
+    deckBlock.material = darkRigMat;
+    deckBlock.parent = this.hullGroup;
 
     // Gunwale trim following the flared hull perimeter.
     const railL = MeshBuilder.CreateBox(`railL_${id}`, { width: 0.08, height: 0.055, depth: 2.34 }, scene);
@@ -402,6 +429,21 @@ export class OptimistBoatMesh {
     boom.material = metalMat;
     boom.parent = this.boomPivot;
 
+    // Boom pulley blocks + black webbing straps (GybeForce hardware detail).
+    for (const bz of [0.85, 1.38]) {
+      const band = MeshBuilder.CreateCylinder(`boomBand_${id}_${bz}`, { diameter: 0.052, height: 0.045, tessellation: 10 }, scene);
+      band.rotation.x = Math.PI / 2;
+      band.position.set(0, 0, bz);
+      band.material = darkRigMat;
+      band.parent = this.boomPivot;
+
+      const pulley = MeshBuilder.CreateCylinder(`boomPulley_${id}_${bz}`, { diameter: 0.045, height: 0.022, tessellation: 10 }, scene);
+      pulley.rotation.z = Math.PI / 2;
+      pulley.position.set(0, -0.042, bz);
+      pulley.material = darkRigMat;
+      pulley.parent = this.boomPivot;
+    }
+
     // Mast lacing ties (6 rings connecting luff of sail cleanly to mast).
     for (let r = 0; r < 6; r++) {
       const ry = SAIL_FOOT_Y + 0.12 + (r / 5) * (SAIL_LUFF_H - 0.16);
@@ -513,8 +555,8 @@ export class OptimistBoatMesh {
     const hAvg = (hBP + hBS + hMP + hMS + hSP + hSS) / 6;
     const hMax = Math.max(hBP, hBS, hMP, hMS, hSP, hSS);
 
-    // Slight dynamic planing lift at higher boat speeds.
-    const planingLift = Math.min(0.06, Math.max(0, (state.speed - 2.0) * 0.02));
+    // Dynamic planing lift when approaching 70%..100% of the day's max speed.
+    const planingLift = Math.min(0.08, Math.max(0, (state.speedRatio - 0.55) * 0.14));
     const targetY = hAvg * 0.74 + hMax * 0.26 - DRAFT_M + planingLift;
 
     if (this.heaveY === null) {
@@ -556,10 +598,10 @@ export class OptimistBoatMesh {
     const birutaFlutter = Math.sin(timeSeconds * 11.5) * 0.035;
     this.birutaPivot.rotation.y = -state.awa + birutaFlutter;
 
-    // Update curved Dacron sail vertices.
+    // Update curved Dacron sail vertices: fuller crisp camber when sailEfficiency is high.
     const pos = this.sailMesh.getVerticesData(VertexBuffer.PositionKind);
     const bellySign = state.sailAngle >= 0 ? 1 : -1;
-    const bellyStrength = (1 - state.luffAmount * 0.72) * 0.24;
+    const bellyStrength = (0.12 + state.sailEfficiency * 0.15) * (1 - state.luffAmount * 0.70);
     if (pos) {
       for (let i = 0; i < this.sailBaseNorms.length; i++) {
         const info = this.sailBaseNorms[i]!;

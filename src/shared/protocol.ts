@@ -75,6 +75,8 @@ export interface BoatSnapshot {
   telltaleInner: TelltaleState;
   telltaleOuter: TelltaleState;
   luffAmount: number;
+  sailEfficiency: number;
+  speedRatio: number;
   awa: number;
   nextMark: MarkId;
   ocs: boolean;
