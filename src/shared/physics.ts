@@ -43,7 +43,24 @@ export interface CollisionHit {
   addedSeconds: number;
 }
 
-export const BOAT_RADIUS_M = 1.3;
+/**
+ * Exact 2D convex hull footprint of the Optimist gunwale in boat-local coordinates:
+ * +x = starboard, -x = port, -z = bow (-1.16 m), +z = stern (+1.16 m).
+ * Matches `createFlaredOptimistHull` in `src/client/scene/optimist.ts` 1:1.
+ */
+export const OPTIMIST_HULL_POLYGON: ReadonlyArray<readonly [number, number]> = [
+  [-0.42, -1.16],
+  [0.42, -1.16],
+  [0.55, -0.62],
+  [0.58, 0.0],
+  [0.56, 0.65],
+  [0.51, 1.16],
+  [-0.51, 1.16],
+  [-0.56, 0.65],
+  [-0.58, 0.0],
+  [-0.55, -0.62]
+];
+const HULL_BOUNDING_RADIUS_M = 1.28; // Broad-phase circumradius (exact max corner is hypot(0.51, 1.16) = 1.267m)
 const MAX_HEEL_RAD = 0.56; // ~32 deg, never capsizes
 const MAX_RUDDER_RAD = 0.62;
 const RUDDER_RATE = 2.6;
@@ -343,8 +360,160 @@ export function computeWindShadowFactor(
   return factor;
 }
 
+interface Vec2 {
+  x: number;
+  z: number;
+}
+
+function getBoatWorldPolygon(boat: BoatPhysicsState): Vec2[] {
+  const fwdX = Math.sin(boat.heading);
+  const fwdZ = -Math.cos(boat.heading);
+  const rightX = Math.cos(boat.heading);
+  const rightZ = Math.sin(boat.heading);
+  const pts: Vec2[] = new Array(OPTIMIST_HULL_POLYGON.length);
+  for (let i = 0; i < OPTIMIST_HULL_POLYGON.length; i++) {
+    const [lx, lz] = OPTIMIST_HULL_POLYGON[i]!;
+    pts[i] = {
+      x: boat.x + lx * rightX - lz * fwdX,
+      z: boat.z + lx * rightZ - lz * fwdZ
+    };
+  }
+  return pts;
+}
+
+function hasSeparatingAxis(poly1: readonly Vec2[], poly2: readonly Vec2[]): boolean {
+  const len = poly1.length;
+  for (let i = 0; i < len; i++) {
+    const p1 = poly1[i]!;
+    const p2 = poly1[(i + 1) % len]!;
+    // Outward edge normal in (x, z)
+    const nx = p2.z - p1.z;
+    const nz = -(p2.x - p1.x);
+
+    let min1 = Infinity;
+    let max1 = -Infinity;
+    for (let k = 0; k < poly1.length; k++) {
+      const p = poly1[k]!;
+      const proj = p.x * nx + p.z * nz;
+      if (proj < min1) min1 = proj;
+      if (proj > max1) max1 = proj;
+    }
+
+    let min2 = Infinity;
+    let max2 = -Infinity;
+    for (let k = 0; k < poly2.length; k++) {
+      const p = poly2[k]!;
+      const proj = p.x * nx + p.z * nz;
+      if (proj < min2) min2 = proj;
+      if (proj > max2) max2 = proj;
+    }
+
+    if (max1 < min2 || max2 < min1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Exact convex-polygon SAT overlap test between two Optimist hulls. */
+export function boatsCollide(a: BoatPhysicsState, b: BoatPhysicsState): boolean {
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const broad = HULL_BOUNDING_RADIUS_M * 2;
+  if (dx * dx + dz * dz >= broad * broad) return false;
+
+  const polyA = getBoatWorldPolygon(a);
+  const polyB = getBoatWorldPolygon(b);
+  return !hasSeparatingAxis(polyA, polyB) && !hasSeparatingAxis(polyB, polyA);
+}
+
+/** Exact convex-polygon vs circle contact test for a boat hull and a cylindrical buoy. */
+function collideHullWithBuoy(
+  boat: BoatPhysicsState,
+  buoy: BuoyDef
+): { nx: number; nz: number; penetration: number } | null {
+  const dx = buoy.x - boat.x;
+  const dz = buoy.z - boat.z;
+  const broad = HULL_BOUNDING_RADIUS_M + buoy.radius;
+  if (dx * dx + dz * dz >= broad * broad) return null;
+
+  const fwdX = Math.sin(boat.heading);
+  const fwdZ = -Math.cos(boat.heading);
+  const rightX = Math.cos(boat.heading);
+  const rightZ = Math.sin(boat.heading);
+
+  // Buoy center in boat-local (x = starboard, z = aft) coordinates.
+  const localX = dx * rightX + dz * rightZ;
+  const localZ = -(dx * fwdX + dz * fwdZ);
+
+  let inside = true;
+  let minDistSq = Infinity;
+  let closestX = 0;
+  let closestZ = 0;
+  let nearestOutNx = 0;
+  let nearestOutNz = -1;
+
+  const len = OPTIMIST_HULL_POLYGON.length;
+  for (let i = 0; i < len; i++) {
+    const [x0, z0] = OPTIMIST_HULL_POLYGON[i]!;
+    const [x1, z1] = OPTIMIST_HULL_POLYGON[(i + 1) % len]!;
+    const ex = x1 - x0;
+    const ez = z1 - z0;
+    const cross = ex * (localZ - z0) - ez * (localX - x0);
+    if (cross < 0) inside = false;
+
+    const edgeLenSq = ex * ex + ez * ez;
+    const t = Math.max(0, Math.min(1, ((localX - x0) * ex + (localZ - z0) * ez) / edgeLenSq));
+    const cx = x0 + t * ex;
+    const cz = z0 + t * ez;
+    const cdx = localX - cx;
+    const cdz = localZ - cz;
+    const d2 = cdx * cdx + cdz * cdz;
+    if (d2 < minDistSq) {
+      minDistSq = d2;
+      closestX = cx;
+      closestZ = cz;
+      const edgeLen = Math.sqrt(edgeLenSq);
+      nearestOutNx = ez / edgeLen;
+      nearestOutNz = -ex / edgeLen;
+    }
+  }
+
+  if (!inside && minDistSq >= buoy.radius * buoy.radius) {
+    return null;
+  }
+
+  let pushLocalX: number;
+  let pushLocalZ: number;
+  let penetration: number;
+
+  if (inside) {
+    // Push boat opposite to nearest outward edge normal so buoy exits cleanly.
+    const distToEdge = Math.sqrt(minDistSq);
+    pushLocalX = -nearestOutNx;
+    pushLocalZ = -nearestOutNz;
+    penetration = distToEdge + buoy.radius;
+  } else {
+    const dist = Math.sqrt(minDistSq);
+    if (dist < 0.0001) {
+      pushLocalX = -nearestOutNx;
+      pushLocalZ = -nearestOutNz;
+    } else {
+      // Direction from buoy center toward closest point on hull (pushes boat away from buoy).
+      pushLocalX = (closestX - localX) / dist;
+      pushLocalZ = (closestZ - localZ) / dist;
+    }
+    penetration = buoy.radius - dist;
+  }
+
+  const worldNx = pushLocalX * rightX - pushLocalZ * fwdX;
+  const worldNz = pushLocalX * rightZ - pushLocalZ * fwdZ;
+  return { nx: worldNx, nz: worldNz, penetration };
+}
+
 /**
- * Resolves buoy touches and boat-to-boat collisions with sailing right-of-way:
+ * Resolves buoy touches and boat-to-boat collisions with exact Optimist hull geometry (SAT)
+ * and sailing right-of-way:
  * 1) Port tack gives way to Starboard tack.
  * 2) Same tack overlapped: Windward boat gives way to Leeward boat.
  * 3) Clear astern: Overtaking boat gives way to boat ahead.
@@ -358,22 +527,17 @@ export function resolveCollisions(
 ): CollisionHit[] {
   const hits: CollisionHit[] = [];
 
-  // 1. Buoy touches.
+  // 1. Exact hull-vs-cylinder buoy touches.
   for (const b of boats) {
     if (b.ghost) continue;
     for (const buoy of buoys) {
-      const dx = b.x - buoy.x;
-      const dz = b.z - buoy.z;
-      const d = Math.hypot(dx, dz);
-      const minDist = BOAT_RADIUS_M + buoy.radius;
-      if (d < minDist && d > 0.0001) {
-        const nx = dx / d;
-        const nz = dz / d;
-        const push = minDist - d + 0.15;
-        b.x += nx * push;
-        b.z += nz * push;
-        b.vx = b.vx * 0.55 + nx * 0.9;
-        b.vz = b.vz * 0.55 + nz * 0.9;
+      const contact = collideHullWithBuoy(b, buoy);
+      if (contact) {
+        const push = contact.penetration + 0.12;
+        b.x += contact.nx * push;
+        b.z += contact.nz * push;
+        b.vx = b.vx * 0.55 + contact.nx * 0.9;
+        b.vz = b.vz * 0.55 + contact.nz * 0.9;
 
         const key = `buoy:${b.id}:${buoy.id}`;
         const last = cooldowns.get(key) ?? 0;
@@ -385,8 +549,9 @@ export function resolveCollisions(
     }
   }
 
-  // 2. Boat-to-boat collisions (no physical repulsion/bounce so boats pass cleanly through each other
-  // without latency rubber-banding; overlap still arbitrates right-of-way and applies +15s penalty).
+  // 2. Exact hull-vs-hull (SAT) boat-to-boat collisions: no physical repulsion/bounce so boats pass
+  // cleanly through each other without latency rubber-banding; overlap still arbitrates right-of-way
+  // and applies +15s penalty.
   const windUpX = Math.sin(windFromRad);
   const windUpZ = -Math.cos(windFromRad);
 
@@ -397,11 +562,7 @@ export function resolveCollisions(
       const b = boats[j]!;
       if (b.ghost) continue;
 
-      const dx = b.x - a.x;
-      const dz = b.z - a.z;
-      const d = Math.hypot(dx, dz);
-      const minDist = BOAT_RADIUS_M * 1.85;
-      if (d < minDist && d > 0.0001) {
+      if (boatsCollide(a, b)) {
         const pairKey = a.id < b.id ? `boat:${a.id}:${b.id}` : `boat:${b.id}:${a.id}`;
         const last = cooldowns.get(pairKey) ?? 0;
         if (nowMs - last >= COLLISION_COOLDOWN_MS) {

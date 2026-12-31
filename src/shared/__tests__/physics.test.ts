@@ -36,7 +36,19 @@ describe('Optimist physics & right-of-way', () => {
     expect(Math.abs(upDown.heel)).toBeLessThanOrEqual(0.57);
   });
 
-  it('arbitrates port vs starboard right-of-way and enforces 5s collision cooldown', () => {
+  it('uses exact Optimist hull polygon (SAT) for collisions, right-of-way, and 5s cooldown', () => {
+    // Two parallel boats 1.4m apart side-by-side (hull beam is 1.16m -> 0.24m clear gap):
+    // must NOT collide even though 1.4m is well inside a circular bounding radius.
+    const parallelA = createBoatPhysics('pa', 0, 0, 0);
+    const parallelB = createBoatPhysics('pb', 1.4, 0, 0);
+    expect(resolveCollisions([parallelA, parallelB], new Map(), 10000, 0, [])).toHaveLength(0);
+
+    // Same 1.4m center distance bow-to-stern (hull length is 2.32m -> hulls overlap by 0.92m): MUST collide.
+    const bowA = createBoatPhysics('ba', 0, 0, 0);
+    const bowB = createBoatPhysics('bb', 0, -1.4, 0);
+    expect(resolveCollisions([bowA, bowB], new Map(), 10000, 0, [])).toHaveLength(1);
+
+    // Crossing starboard vs port with actual hull overlap:
     const stbd = createBoatPhysics('stbd', 0, 0, -0.8);
     stbd.awa = 0.8; // wind from starboard (starboard tack)
     const port = createBoatPhysics('port', 1.2, 0, 0.8);
