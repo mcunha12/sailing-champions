@@ -29,6 +29,12 @@ import {
   stepBoatPhysics,
   type BoatPhysicsState
 } from '../shared/physics.ts';
+import {
+  computeBotInput,
+  createBotRuntime,
+  pickBotNames,
+  type BotRuntimeState
+} from '../shared/botAi.ts';
 import { sampleWind } from '../shared/wind.ts';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -36,6 +42,8 @@ const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 interface PlayerRecord {
   id: string;
   nick: string;
+  isBot: boolean;
+  botState: BotRuntimeState | null;
   ready: boolean;
   connected: boolean;
   joinedAtMs: number;
@@ -247,7 +255,7 @@ export class RoomManager {
     room.raceTimeSeconds = 0;
     room.finishCutoffRemainingSeconds = null;
     room.cooldowns.clear();
-    room.players = room.players.filter((p) => p.connected);
+    room.players = room.players.filter((p) => !p.isBot && p.connected);
     room.players.forEach((p, idx) => {
       const pos = spawnPosition(idx, room.players.length);
       p.ready = false;
@@ -277,7 +285,8 @@ export class RoomManager {
     this.playerRoom.delete(playerId);
     room.players = room.players.filter((p) => p.id !== playerId);
 
-    if (room.players.length === 0) {
+    const hasHuman = room.players.some((p) => !p.isBot);
+    if (room.players.length === 0 || !hasHuman) {
       this.rooms.delete(room.code);
       return { roomCode: room.code, newHostId: null, state: null };
     }
@@ -338,6 +347,26 @@ export class RoomManager {
 
       const allPhysics = room.players.map((pl) => pl.physics);
       const centerWindNow = sampleWind(0, 0, room.elapsedSeconds, room.windSeed);
+
+      // Update AI controls for all bots before physics integration.
+      for (const p of room.players) {
+        if (!p.isBot || !p.botState) continue;
+        const aiInput = computeBotInput(
+          p.botState,
+          p.physics,
+          p.course,
+          allPhysics,
+          isRacing,
+          room.countdownSeconds,
+          room.elapsedSeconds,
+          room.windSeed
+        );
+        p.input = { steer: aiInput.steer, sheet: aiInput.sheet, daggerDelta: 0 };
+        if (aiInput.daggerDelta !== 0) {
+          p.pendingDaggerDelta = Math.max(-4, Math.min(4, p.pendingDaggerDelta + aiInput.daggerDelta));
+        }
+      }
+
       // 4 fixed physics sub-steps per 33ms tick (~120 Hz) for smooth wave-slope surfing & steering stability.
       const subSteps = 4;
       const subDt = dtSeconds / subSteps;
@@ -467,8 +496,12 @@ export class RoomManager {
         }
       }
 
-      // Clean up empty rooms where everyone disconnected.
-      if (room.players.every((p) => !p.connected && p.disconnectedAtMs !== null && nowMs - p.disconnectedAtMs > RECONNECT_WINDOW_MS)) {
+      // Clean up empty rooms where all human players disconnected past reconnect window.
+      const humans = room.players.filter((p) => !p.isBot);
+      if (
+        humans.length === 0 ||
+        humans.every((p) => !p.connected && p.disconnectedAtMs !== null && nowMs - p.disconnectedAtMs > RECONNECT_WINDOW_MS)
+      ) {
         for (const p of room.players) this.playerRoom.delete(p.id);
         this.rooms.delete(room.code);
       }
@@ -493,12 +526,12 @@ export class RoomManager {
   listPublicRooms(nowMs = Date.now()): PublicRoomSummary[] {
     const list: PublicRoomSummary[] = [];
     for (const room of this.rooms.values()) {
-      const host = room.players.find((p) => p.id === room.hostId) ?? room.players[0];
+      const host = room.players.find((p) => p.id === room.hostId) ?? room.players.find((p) => !p.isBot) ?? room.players[0];
       if (!host) continue;
       list.push({
         code: room.code,
         hostNick: host.nick,
-        playerCount: room.players.filter((p) => p.connected).length,
+        playerCount: room.players.filter((p) => !p.isBot && p.connected).length,
         maxPlayers: MAX_PLAYERS,
         phase: room.phase,
         createdAtMs: room.createdAtMs,
@@ -512,7 +545,7 @@ export class RoomManager {
     const room = this.getRoomByPlayer(playerId);
     if (!room || (room.phase !== 'pre_start' && room.phase !== 'racing')) return;
     const player = room.players.find((p) => p.id === playerId);
-    if (!player || player.physics.ghost) return;
+    if (!player || player.isBot || player.physics.ghost) return;
 
     player.hasClientAuthority = true;
     const ph = player.physics;
@@ -548,6 +581,8 @@ export class RoomManager {
     return {
       id,
       nick,
+      isBot: false,
+      botState: null,
       ready: false,
       connected: true,
       joinedAtMs: nowMs,
@@ -573,6 +608,24 @@ export class RoomManager {
     room.raceTimeSeconds = 0;
     room.finishCutoffRemainingSeconds = null;
     room.cooldowns.clear();
+
+    // Remove any leftover bots from previous races and fill fleet up to 20 boats.
+    room.players = room.players.filter((p) => !p.isBot);
+    const botsNeeded = Math.max(0, MAX_PLAYERS - room.players.length);
+    if (botsNeeded > 0) {
+      const takenNicks = new Set(room.players.map((p) => p.nick.toLowerCase()));
+      const botSeed = room.windSeed * 31 + room.raceIndex * 997 + (room.raceStartEpochMs % 10000);
+      const botNames = pickBotNames(botsNeeded, botSeed, takenNicks);
+      for (let i = 0; i < botsNeeded; i++) {
+        const botId = `bot-${room.raceIndex}-${i + 1}`;
+        const botRecord = this.createPlayerRecord(botId, botNames[i]!, room.players.length, MAX_PLAYERS, room.raceStartEpochMs);
+        botRecord.isBot = true;
+        botRecord.ready = true;
+        botRecord.botState = createBotRuntime(i, botsNeeded, botSeed);
+        room.players.push(botRecord);
+      }
+    }
+
     room.players.forEach((p, idx) => {
       const pos = spawnPosition(idx, room.players.length);
       p.physics = createBoatPhysics(p.id, pos.x, pos.z, -0.62);
@@ -588,10 +641,10 @@ export class RoomManager {
   }
 
   private ensureHost(room: RoomRecord): string | null {
-    const currentHost = room.players.find((p) => p.id === room.hostId && p.connected);
+    const currentHost = room.players.find((p) => p.id === room.hostId && !p.isBot && p.connected);
     if (currentHost) return null;
     const nextHost = room.players
-      .filter((p) => p.connected)
+      .filter((p) => !p.isBot && p.connected)
       .sort((a, b) => a.joinedAtMs - b.joinedAtMs)[0];
     if (!nextHost) return null;
     room.hostId = nextHost.id;
@@ -605,7 +658,8 @@ export class RoomManager {
       nick: p.nick,
       ready: p.ready,
       isHost: p.id === room.hostId,
-      connected: p.connected
+      connected: p.connected,
+      isBot: p.isBot
     }));
 
     const boats: BoatSnapshot[] = room.players.map((p) => ({
@@ -638,7 +692,8 @@ export class RoomManager {
       finishTimeSeconds: p.course.finishTimeSeconds !== null ? Number(p.course.finishTimeSeconds.toFixed(1)) : null,
       dnf: p.dnf,
       ghost: p.physics.ghost,
-      connected: p.connected
+      connected: p.connected,
+      isBot: p.isBot
     }));
 
     const sorted = [...boats].sort((a, b) => {
@@ -661,7 +716,8 @@ export class RoomManager {
       correctedTimeSeconds: b.finishTimeSeconds !== null ? Number((b.finishTimeSeconds + b.penaltySeconds).toFixed(1)) : null,
       finished: b.finished,
       dnf: b.dnf,
-      connected: b.connected
+      connected: b.connected,
+      isBot: b.isBot
     }));
 
     return {

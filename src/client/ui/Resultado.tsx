@@ -87,8 +87,23 @@ export function Resultado({ state, playerId, isDesktop, onNewRace, onLeave }: Re
                 }}
               >
                 <span style={{ fontWeight: isMe ? 700 : 600, color: isMe ? '#ff8243' : '#c4d5e2' }}>{r.position}º</span>
-                <span style={{ fontWeight: isMe ? 700 : 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {r.nick}
+                <span style={{ fontWeight: isMe ? 700 : 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.nick}</span>
+                  {r.isBot && (
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: '1px 5px',
+                        borderRadius: 4,
+                        background: 'rgba(196, 213, 226, 0.14)',
+                        color: '#9db4c6',
+                        flexShrink: 0
+                      }}
+                    >
+                      BOT
+                    </span>
+                  )}
                 </span>
                 <span style={{ textAlign: 'right', color: '#c4d5e2' }}>{formatRaceTime(r.rawTimeSeconds)}</span>
                 <span style={{ textAlign: 'right', fontWeight: r.penaltySeconds > 0 ? 600 : 400, color: r.penaltySeconds > 0 ? '#ffb3a7' : '#c4d5e2' }}>

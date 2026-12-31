@@ -86,6 +86,7 @@ export interface LobbyPlayer {
   ready: boolean;
   isHost: boolean;
   connected: boolean;
+  isBot?: boolean;
 }
 
 export interface PublicRoomSummary {
@@ -129,6 +130,7 @@ export interface BoatSnapshot {
   dnf: boolean;
   ghost: boolean;
   connected: boolean;
+  isBot?: boolean;
 }
 
 export interface RankingEntry {
@@ -141,6 +143,7 @@ export interface RankingEntry {
   finished: boolean;
   dnf: boolean;
   connected: boolean;
+  isBot?: boolean;
 }
 
 export interface PenaltyEvent {

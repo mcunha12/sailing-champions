@@ -31,9 +31,21 @@ describe('RoomManager multiplayer rules', () => {
     const disc = rm.handleDisconnect(created.playerId, 4000);
     expect(disc?.newHostId).toBe(dup.playerId);
 
-    // New host can force_init -> enters 2-minute pre_start.
+    // New host can force_init -> enters 2-minute pre_start and fills remaining slots with bots up to 20.
     const started = rm.forceInit(dup.playerId);
     expect(started?.state.phase).toBe('pre_start');
     expect(started?.state.countdownSeconds).toBe(120);
+    expect(started?.state.boats).toHaveLength(20);
+
+    // Solo room also fills to 20 boats (1 human + 19 bots) with unique nicks.
+    const solo = rm.createRoom('Solo', 5000);
+    expect(solo.ok).toBe(true);
+    if (!solo.ok) return;
+    const soloStart = rm.forceInit(solo.playerId);
+    expect(soloStart?.state.boats).toHaveLength(20);
+    expect(soloStart?.state.boats.filter((b) => b.isBot)).toHaveLength(19);
+    // Public room listing counts only human players, not bots.
+    const listed = rm.listPublicRooms(6000).find((r) => r.code === solo.code);
+    expect(listed?.playerCount).toBe(1);
   });
 });

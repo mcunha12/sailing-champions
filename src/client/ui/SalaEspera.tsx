@@ -68,6 +68,11 @@ export function SalaEspera({
             </div>
             <div className="tabular" style={{ fontSize: 13, color: '#c4d5e2', marginTop: 2 }}>
               {state.players.length} / {MAX_PLAYERS}
+              {!isFull && (
+                <span style={{ color: '#8ba4b8', fontSize: 11, marginLeft: 6 }}>
+                  (+{MAX_PLAYERS - state.players.length} bots na largada)
+                </span>
+              )}
             </div>
           </div>
 
