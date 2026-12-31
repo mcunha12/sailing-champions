@@ -11,11 +11,11 @@ export interface WakeBoatSample {
 }
 
 /**
- * Mapa dinâmico móvel de rastro fluido persistente (84m x 84m ao redor do foco).
+ * Mapa móvel de rastro fluido (84m x 84m) — V3 calibrado para velocidade real do Optimist.
  * RGBA:
- * - R: Espuma de superfície (braços em V e linha de proa) — quebrada por ruído granular no shader
- * - G: Deslocamento 3D da superfície (0.5 = neutro, >0.5 = onda de proa/V-wake, <0.5 = cava central)
- * - B: Água aerada submersa (brilho turquesa de bolhas sob a espuma)
+ * - R: Espuma branca de superfície (proa chata + braços V-wake + esteira de popa)
+ * - G: Deslocamento 3D da superfície (0.5 = neutro, >0.5 = onda de proa/V-wake, <0.5 = cava)
+ * - B: Água aerada submersa turquesa (bolhas sob a superfície)
  */
 export class WakeTrailSystem {
   public readonly worldSize = 84.0;
@@ -141,8 +141,8 @@ export class WakeTrailSystem {
       }
     }
 
-    // Dissipação limpa (~4.5 segundos de rastro fluido sem acumular mancha parada)
-    const decayAlpha = 1 - Math.exp(-stepDt * 0.65);
+    // Dissipação orgânica (~5.5 segundos de esteira visível atrás do barco)
+    const decayAlpha = 1 - Math.exp(-stepDt * 0.50);
     ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = `rgba(0, 128, 0, ${decayAlpha.toFixed(4)})`;
     ctx.fillRect(0, 0, res, res);
@@ -153,8 +153,7 @@ export class WakeTrailSystem {
       const b = boats[i];
       if (!b) continue;
 
-      // Barco quase parado não gera bola branca
-      if (b.speed < 0.25 && b.slamImpact < 0.1) continue;
+      if (b.speed < 0.20 && b.slamImpact < 0.1) continue;
 
       const u = (b.x - this.originX) / this.worldSize;
       const v = (b.z - this.originZ) / this.worldSize;
@@ -162,21 +161,26 @@ export class WakeTrailSystem {
 
       const cx = u * res;
       const cy = v * res;
-      const speedNorm = Math.max(0, Math.min(1.25, b.speed / 3.8));
+
+      // Calibrado para a faixa real do Optimist (2 a 5.5 KN -> 1.0 a 2.8 m/s já entrega espuma rica!)
+      const speedNorm = Math.max(
+        0,
+        Math.min(1.25, Math.max(b.speed / 2.55, b.speedRatio * 0.95))
+      );
 
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(b.heading);
 
-      // 1) Linha fina de corte da proa chata do Optimist (-Y = frente, largura real ~1.1m)
-      const bowY = -1.06 * pxPerMeter;
-      const bowHalfW = (0.48 + speedNorm * 0.24 + b.slamImpact * 0.28) * pxPerMeter;
-      const bowThick = (0.24 + speedNorm * 0.16) * pxPerMeter;
-      const bowAlpha = Math.min(0.82, 0.15 + speedNorm * 0.55 + b.slamImpact * 0.35);
+      // 1) Espuma viva na proa chata do Optimist (-Y = frente)
+      const bowY = -1.08 * pxPerMeter;
+      const bowHalfW = (0.58 + speedNorm * 0.34 + b.slamImpact * 0.35) * pxPerMeter;
+      const bowThick = (0.30 + speedNorm * 0.22) * pxPerMeter;
+      const bowAlpha = Math.min(0.95, 0.22 + speedNorm * 0.72 + b.slamImpact * 0.35);
 
-      const bowGrad = ctx.createRadialGradient(0, bowY, bowHalfW * 0.1, 0, bowY, bowHalfW);
-      bowGrad.addColorStop(0, `rgba(215, 236, 245, ${bowAlpha.toFixed(3)})`);
-      bowGrad.addColorStop(0.55, `rgba(145, 200, 205, ${(bowAlpha * 0.52).toFixed(3)})`);
+      const bowGrad = ctx.createRadialGradient(0, bowY, bowHalfW * 0.12, 0, bowY, bowHalfW);
+      bowGrad.addColorStop(0, `rgba(252, 236, 250, ${bowAlpha.toFixed(3)})`);
+      bowGrad.addColorStop(0.55, `rgba(210, 198, 225, ${(bowAlpha * 0.62).toFixed(3)})`);
       bowGrad.addColorStop(1, 'rgba(0, 128, 0, 0)');
 
       ctx.save();
@@ -187,19 +191,19 @@ export class WakeTrailSystem {
       ctx.fill();
       ctx.restore();
 
-      // 2) Braços estreitos do V-wake partindo das quinas laterais da proa/meia-nau
-      if (b.speed > 0.45) {
-        const armOffsetX = (0.58 + speedNorm * 0.34) * pxPerMeter;
-        const armOffsetY = (0.85 + speedNorm * 0.45) * pxPerMeter;
-        const armR = (0.34 + speedNorm * 0.24) * pxPerMeter;
-        const armAlpha = Math.min(0.75, speedNorm * 0.58);
+      // 2) Braços espumosos em V (ondas de quina se abrindo para trás)
+      if (b.speed > 0.35) {
+        const armOffsetX = (0.64 + speedNorm * 0.42) * pxPerMeter;
+        const armOffsetY = (0.95 + speedNorm * 0.55) * pxPerMeter;
+        const armR = (0.44 + speedNorm * 0.32) * pxPerMeter;
+        const armAlpha = Math.min(0.92, 0.18 + speedNorm * 0.72);
 
         for (const side of [-1, 1]) {
           const sx = side * armOffsetX;
           const sy = armOffsetY;
-          const sGrad = ctx.createRadialGradient(sx, sy, armR * 0.08, sx, sy, armR);
-          sGrad.addColorStop(0, `rgba(205, 224, 220, ${armAlpha.toFixed(3)})`);
-          sGrad.addColorStop(0.55, `rgba(120, 178, 175, ${(armAlpha * 0.45).toFixed(3)})`);
+          const sGrad = ctx.createRadialGradient(sx, sy, armR * 0.1, sx, sy, armR);
+          sGrad.addColorStop(0, `rgba(246, 218, 238, ${armAlpha.toFixed(3)})`);
+          sGrad.addColorStop(0.55, `rgba(175, 174, 200, ${(armAlpha * 0.55).toFixed(3)})`);
           sGrad.addColorStop(1, 'rgba(0, 128, 0, 0)');
           ctx.fillStyle = sGrad;
           ctx.beginPath();
@@ -207,13 +211,13 @@ export class WakeTrailSystem {
           ctx.fill();
         }
 
-        // 3) Faixa central turbulenta atrás do espelho de popa (mais turquesa aerado que branco chapado)
-        const sternY = 1.28 * pxPerMeter;
-        const sternR = (0.46 + speedNorm * 0.32) * pxPerMeter;
-        const sternAlpha = Math.min(0.68, speedNorm * 0.54);
+        // 3) Esteira turbulenta central atrás do espelho de popa (espuma rendada + bolhas submersas turquesa)
+        const sternY = 1.32 * pxPerMeter;
+        const sternR = (0.62 + speedNorm * 0.48) * pxPerMeter;
+        const sternAlpha = Math.min(0.88, 0.18 + speedNorm * 0.68);
         const sternGrad = ctx.createRadialGradient(0, sternY, sternR * 0.1, 0, sternY, sternR);
-        sternGrad.addColorStop(0, `rgba(165, 76, 245, ${sternAlpha.toFixed(3)})`);
-        sternGrad.addColorStop(0.55, `rgba(95, 102, 185, ${(sternAlpha * 0.52).toFixed(3)})`);
+        sternGrad.addColorStop(0, `rgba(232, 74, 250, ${sternAlpha.toFixed(3)})`);
+        sternGrad.addColorStop(0.55, `rgba(155, 102, 210, ${(sternAlpha * 0.56).toFixed(3)})`);
         sternGrad.addColorStop(1, 'rgba(0, 128, 0, 0)');
         ctx.fillStyle = sternGrad;
         ctx.beginPath();

@@ -47,21 +47,23 @@ function createSoftFoamDiscTexture(scene: Scene): DynamicTexture {
   const tex = new DynamicTexture('wakeFoamPatchTex', { width: 128, height: 128 }, scene, true);
   const ctx = tex.getContext();
   ctx.clearRect(0, 0, 128, 128);
-  const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 60);
-  grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.92)');
-  grad.addColorStop(0.45, 'rgba(240, 249, 255, 0.62)');
-  grad.addColorStop(0.78, 'rgba(220, 242, 252, 0.18)');
-  grad.addColorStop(1.0, 'rgba(210, 238, 250, 0.0)');
+  // Broken organic foam cluster (not a solid opaque disc)
+  const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 58);
+  grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.72)');
+  grad.addColorStop(0.42, 'rgba(236, 250, 255, 0.36)');
+  grad.addColorStop(0.75, 'rgba(205, 242, 252, 0.10)');
+  grad.addColorStop(1.0, 'rgba(200, 238, 250, 0.0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 128, 128);
 
-  // Subtle lacy bubble speckles inside the foam patch.
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
-  for (let i = 0; i < 18; i++) {
+  // Bubbly frothy speckles for crisp broken sea-foam look
+  for (let i = 0; i < 36; i++) {
     const a = i * 2.39996;
-    const r = 10 + (i * 19) % 34;
+    const r = 6 + ((i * 23) % 44);
+    const rad = 1.6 + (i % 4) * 1.3;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(255, 255, 255, 0.90)' : 'rgba(225, 248, 255, 0.65)';
     ctx.beginPath();
-    ctx.arc(64 + Math.cos(a) * r, 64 + Math.sin(a) * r, 2.2 + (i % 3) * 1.4, 0, Math.PI * 2);
+    ctx.arc(64 + Math.cos(a) * r, 64 + Math.sin(a) * r, rad, 0, Math.PI * 2);
     ctx.fill();
   }
   tex.hasAlpha = true;
@@ -132,10 +134,10 @@ export class WindAndSprayEffects {
     this.wakePatchMat.diffuseColor = new Color3(0.95, 0.98, 1.0);
     this.wakePatchMat.disableLighting = true;
     this.wakePatchMat.backFaceCulling = false;
-    this.wakePatchMat.alpha = 0.32;
+    this.wakePatchMat.alpha = 0.42;
 
     for (let i = 0; i < 64; i++) {
-      const mesh = MeshBuilder.CreateDisc(`wakePatch_${i}`, { radius: 0.26, tessellation: 12 }, scene);
+      const mesh = MeshBuilder.CreateDisc(`wakePatch_${i}`, { radius: 0.34, tessellation: 12 }, scene);
       mesh.rotation.x = Math.PI / 2;
       mesh.material = this.wakePatchMat;
       mesh.renderingGroupId = 3;
@@ -264,39 +266,39 @@ export class WindAndSprayEffects {
       s.mesh.scaling.z = 0.75 + Math.min(1.6, awSpeed * 0.11 + speedRatio * 0.65);
     }
 
-    // 2. Subtle outer foam patches complementing WakeTrailSystem (only when moving > 0.65 m/s, never stacked under hull)
+    // 2. Complementary frothy foam patches along bow chines & stern quarters (boatSpeed > 0.45 m/s)
     const clampedRatio = Math.max(0, Math.min(1.25, speedRatio));
-    if (boatSpeed > 0.65) {
-      const emitInterval = (0.19 - Math.min(1, clampedRatio) * 0.12) / Math.max(0.45, this.qualityScale);
+    if (boatSpeed > 0.45) {
+      const emitInterval = (0.16 - Math.min(1, clampedRatio) * 0.11) / Math.max(0.45, this.qualityScale);
       this.wakeSpawnTimer += dt;
       while (this.wakeSpawnTimer >= emitInterval) {
         this.wakeSpawnTimer -= emitInterval;
         this.wakeSideToggle = -this.wakeSideToggle;
 
-        const baseScale = 0.48 + clampedRatio * 0.42;
-        const life = 1.2 + Math.min(1.1, clampedRatio * 0.9);
+        const baseScale = 0.82 + clampedRatio * 0.48;
+        const life = 1.8;
         const side = this.wakeSideToggle;
 
-        if (Math.random() > 0.42) {
-          // Outer bow shoulders (along = +1.00, side = ±0.56)
-          const px = boatX + fwdX * 1.00 + rightX * side * 0.56;
-          const pz = boatZ + fwdZ * 1.00 + rightZ * side * 0.56;
+        if (Math.random() > 0.44) {
+          // Bow chines (along = +0.98, side = ±0.54)
+          const px = boatX + fwdX * 0.98 + rightX * side * 0.54;
+          const pz = boatZ + fwdZ * 0.98 + rightZ * side * 0.54;
           const vx = rightX * side * (0.55 + clampedRatio * 0.85);
           const vz = rightZ * side * (0.55 + clampedRatio * 0.85);
-          this.spawnFoamPatch(px, pz, vx, vz, baseScale * 0.85, life, maxPatches);
+          this.spawnFoamPatch(px, pz, vx, vz, baseScale * 0.88, life, maxPatches);
         } else {
-          // Outer stern quarters (along = -1.16, side = ±0.50), never stacked in center
-          const px = boatX - fwdX * 1.16 + rightX * side * 0.50;
-          const pz = boatZ - fwdZ * 1.16 + rightZ * side * 0.50;
-          const vx = rightX * side * (0.38 + clampedRatio * 0.55);
-          const vz = rightZ * side * (0.38 + clampedRatio * 0.55);
+          // Stern quarters (along = -1.20, side = ±0.48)
+          const px = boatX - fwdX * 1.20 + rightX * side * 0.48;
+          const pz = boatZ - fwdZ * 1.20 + rightZ * side * 0.48;
+          const vx = rightX * side * (0.36 + clampedRatio * 0.52);
+          const vz = rightZ * side * (0.36 + clampedRatio * 0.52);
           this.spawnFoamPatch(px, pz, vx, vz, baseScale, life, maxPatches);
         }
       }
     }
 
     // Immediate burst on flat-bow wave slam impact!
-    if (slamImpact > 0.15) {
+    if (slamImpact > 0.14) {
       const burstCount = Math.max(4, Math.round((6 + slamImpact * 6) * this.qualityScale));
       for (let i = 0; i < burstCount; i++) {
         const side = i % 2 === 0 ? 1 : -1;
@@ -357,7 +359,7 @@ export class WindAndSprayEffects {
     }
 
     // 3. Continuous bow spray fan kicking up off both sides of the flat bow
-    if (speedRatio > 0.35 && boatSpeed > 1.0) {
+    if (speedRatio > 0.25 && boatSpeed > 0.85) {
       const sprayIntensity = Math.min(1.8, (speedRatio - 0.18) * 2.1);
       this.spraySpawnAccum += dt * (sprayIntensity * 46 * this.qualityScale);
       while (this.spraySpawnAccum >= 1) {
