@@ -7,6 +7,7 @@ import { SalaEspera } from './ui/SalaEspera.tsx';
 import { RegataHud, type ActiveKeyIndicators } from './ui/RegataHud.tsx';
 import { Resultado } from './ui/Resultado.tsx';
 import { SettingsModal } from './ui/SettingsModal.tsx';
+import { OnboardingModal } from './ui/OnboardingModal.tsx';
 import { loadSettings, saveSettings, type GameSettings } from './settings.ts';
 import { useFullscreen } from './utils/fullscreen.ts';
 
@@ -38,6 +39,9 @@ export function App() {
   const [menuPingMs, setMenuPingMs] = useState<number | null>(null);
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
+  const [pendingEntry, setPendingEntry] = useState<
+    { kind: 'create'; nick: string } | { kind: 'join'; nick: string; code: string } | null
+  >(null);
   const fullscreen = useFullscreen();
 
   const [viewport, setViewport] = useState(() => ({
@@ -343,11 +347,11 @@ export function App() {
           onRefreshRooms={() => void refreshPublicRooms()}
           onCreateRoom={(nick) => {
             engineRef.current?.unlockAudio();
-            netRef.current?.send({ type: 'create_room', nick });
+            setPendingEntry({ kind: 'create', nick });
           }}
           onJoinRoom={(nick, code) => {
             engineRef.current?.unlockAudio();
-            netRef.current?.send({ type: 'join_room', nick, code });
+            setPendingEntry({ kind: 'join', nick, code });
           }}
           onClearError={() => setError(null)}
         />
@@ -438,6 +442,24 @@ export function App() {
         settings={settings}
         onChange={handleSettingsChange}
         onClose={() => setSettingsOpen(false)}
+      />
+
+      <OnboardingModal
+        open={pendingEntry !== null}
+        nick={pendingEntry?.nick ?? ''}
+        isDesktop={isDesktop}
+        onCancel={() => setPendingEntry(null)}
+        onConfirm={() => {
+          if (!pendingEntry) return;
+          const action = pendingEntry;
+          setPendingEntry(null);
+          engineRef.current?.unlockAudio();
+          if (action.kind === 'create') {
+            netRef.current?.send({ type: 'create_room', nick: action.nick });
+          } else {
+            netRef.current?.send({ type: 'join_room', nick: action.nick, code: action.code });
+          }
+        }}
       />
     </>
   );

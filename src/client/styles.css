@@ -1158,3 +1158,206 @@ html, body, #root {
     padding: 12px 14px;
   }
 }
+
+/* Beginner 1-page 30s onboarding modal */
+.sc-onboarding-modal {
+  width: min(820px, calc(100vw - 24px));
+  max-height: calc(100dvh - 20px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px 16px;
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(10, 26, 44, 0.96) 0%, rgba(7, 17, 30, 0.97) 100%);
+  border: 1px solid rgba(126, 224, 255, 0.28);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.62);
+  color: #f3f8fc;
+}
+
+.sc-onboarding-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sc-onboarding-header .sc-modal-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #d0e3f0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.sc-onboarding-header .sc-modal-close:hover {
+  background: rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+}
+
+.sc-onboarding-title {
+  margin: 0;
+  font-size: 1.18rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.sc-onboarding-sub {
+  margin: 3px 0 0;
+  font-size: 0.82rem;
+  color: #a9c6db;
+}
+
+.sc-onboarding-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sc-onboarding-card {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 12px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sc-onboarding-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sc-onboarding-card-head h3 {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #eef7ff;
+}
+
+.sc-onboarding-badge {
+  width: 21px;
+  height: 21px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #ff7a33 0%, #e04d0b 100%);
+  color: #fff;
+  font-size: 0.74rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sc-onboarding-card ul {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.8rem;
+  line-height: 1.38;
+  color: #d0e3f0;
+}
+
+.sc-onboarding-card strong {
+  color: #ffffff;
+}
+
+.sc-onboarding-wind-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sc-onboarding-diagram {
+  width: 74px;
+  height: 74px;
+  flex-shrink: 0;
+  background: rgba(6, 18, 32, 0.55);
+  border: 1px solid rgba(126, 224, 255, 0.2);
+  border-radius: 10px;
+}
+
+.sc-onboarding-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.sc-onboarding-tip {
+  font-size: 0.78rem;
+  color: #9dc2db;
+}
+
+.sc-onboarding-tip strong {
+  color: #63f0b0;
+}
+
+.sc-onboarding-cta {
+  min-height: 42px;
+  padding: 0 22px;
+  font-size: 0.9rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-height: 480px) {
+  .sc-onboarding-modal {
+    padding: 10px 14px;
+    gap: 7px;
+  }
+  .sc-onboarding-title {
+    font-size: 0.96rem;
+  }
+  .sc-onboarding-sub {
+    display: none;
+  }
+  .sc-onboarding-grid {
+    gap: 7px;
+  }
+  .sc-onboarding-card {
+    padding: 7px 9px;
+    gap: 4px;
+  }
+  .sc-onboarding-card-head h3 {
+    font-size: 0.76rem;
+  }
+  .sc-onboarding-card ul {
+    font-size: 0.7rem;
+    line-height: 1.28;
+    gap: 3px;
+  }
+  .sc-onboarding-diagram {
+    width: 56px;
+    height: 56px;
+  }
+  .sc-onboarding-tip {
+    font-size: 0.7rem;
+  }
+  .sc-onboarding-cta {
+    min-height: 36px;
+    padding: 0 16px;
+    font-size: 0.8rem;
+  }
+}
+
+@media (max-width: 640px) {
+  .sc-onboarding-grid {
+    grid-template-columns: 1fr;
+  }
+  .sc-onboarding-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
