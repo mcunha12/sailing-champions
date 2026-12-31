@@ -21,6 +21,7 @@ import {
 import { COURSE_BUOYS } from '../../shared/course.ts';
 
 const OCEAN_VERT = /* glsl */ `
+  // OCEAN_VERT (V2 — 4 ondas 1:1 com OCEAN_WAVES + cristas esculpidas estilo Sea of Thieves)
   precision highp float;
 
   attribute vec3 position;
@@ -37,24 +38,22 @@ const OCEAN_VERT = /* glsl */ `
   varying vec3 vWorldPos;
   varying vec3 vNormal;
   varying float vWaveHeight;
-  varying float vCrestSharp;
-  varying float vWakeDisp;
+  varying float vCrestEnergy;
   varying vec2 vWakeUv;
 
   // 4 ondas EXATAMENTE sincronizadas em altura e velocidade de fase com OCEAN_WAVES (src/shared/waves.ts)
-  // + pinçamento horizontal visual sutil (estilo Gerstner / Sea of Thieves) para cristas esculpidas
-  void evalOceanWaves(
+  void evalBaseWaves(
     vec2 xz,
     float t,
     out float h,
     out vec2 pinchXZ,
     out vec2 slope,
-    out float crestSharp
+    out float crestEnergy
   ) {
     h = 0.0;
     pinchXZ = vec2(0.0);
     slope = vec2(0.0);
-    crestSharp = 0.0;
+    crestEnergy = 0.0;
 
     // Wave 1: dir=(0.28, 0.96), amp=0.19, wl=30.0, speed=1.04
     {
@@ -65,9 +64,9 @@ const OCEAN_VERT = /* glsl */ `
       float s = sin(p);
       float c = cos(p);
       h += 0.19 * s;
-      pinchXZ -= d * (0.22 * c);
-      slope += d * (0.19 * k * c * (1.0 + max(0.0, s) * 0.45));
-      crestSharp += pow(max(0.0, s), 1.6) * 0.46;
+      pinchXZ -= d * (0.28 * c);
+      slope += d * (0.19 * k * c * (1.0 + max(0.0, s) * 0.55));
+      crestEnergy += pow(max(0.0, s), 2.2) * 0.48;
     }
     // Wave 2: dir=(-0.45, 0.89), amp=0.12, wl=19.0, speed=1.16
     {
@@ -78,9 +77,9 @@ const OCEAN_VERT = /* glsl */ `
       float s = sin(p);
       float c = cos(p);
       h += 0.12 * s;
-      pinchXZ -= d * (0.15 * c);
-      slope += d * (0.12 * k * c * (1.0 + max(0.0, s) * 0.45));
-      crestSharp += pow(max(0.0, s), 1.6) * 0.34;
+      pinchXZ -= d * (0.20 * c);
+      slope += d * (0.12 * k * c * (1.0 + max(0.0, s) * 0.55));
+      crestEnergy += pow(max(0.0, s), 2.2) * 0.36;
     }
     // Wave 3: dir=(0.72, 0.69), amp=0.065, wl=11.5, speed=1.30
     {
@@ -91,9 +90,9 @@ const OCEAN_VERT = /* glsl */ `
       float s = sin(p);
       float c = cos(p);
       h += 0.065 * s;
-      pinchXZ -= d * (0.09 * c);
-      slope += d * (0.065 * k * c * (1.0 + max(0.0, s) * 0.4));
-      crestSharp += pow(max(0.0, s), 1.5) * 0.22;
+      pinchXZ -= d * (0.12 * c);
+      slope += d * (0.065 * k * c * (1.0 + max(0.0, s) * 0.50));
+      crestEnergy += pow(max(0.0, s), 2.0) * 0.24;
     }
     // Wave 4: dir=(-0.82, 0.57), amp=0.035, wl=6.8, speed=1.48
     {
@@ -104,9 +103,9 @@ const OCEAN_VERT = /* glsl */ `
       float s = sin(p);
       float c = cos(p);
       h += 0.035 * s;
-      pinchXZ -= d * (0.05 * c);
+      pinchXZ -= d * (0.07 * c);
       slope += d * (0.035 * k * c);
-      crestSharp += pow(max(0.0, s), 1.4) * 0.16;
+      crestEnergy += pow(max(0.0, s), 2.0) * 0.16;
     }
   }
 
@@ -117,36 +116,33 @@ const OCEAN_VERT = /* glsl */ `
     float h;
     vec2 pinchXZ;
     vec2 slope;
-    float crestSharp;
-    evalOceanWaves(wp.xz, uTime, h, pinchXZ, slope, crestSharp);
+    float crestEnergy;
+    evalBaseWaves(wp.xz, uTime, h, pinchXZ, slope, crestEnergy);
 
-    // Detalhe de ondas curtas cruzadas apenas perto (dá relevo Sea of Thieves sem afetar flutuação)
-    float nearFade = 1.0 - smoothstep(32.0, 160.0, distToCam);
+    // 2 ondas curtas extras de relevo visual apenas próximo ao barco (sem afetar física)
+    float nearFade = 1.0 - smoothstep(30.0, 140.0, distToCam);
     if (nearFade > 0.01) {
-      vec2 d5 = vec2(0.55, -0.83);
-      float k5 = 6.283185307 / 4.2;
-      float p5 = dot(d5, wp.xz) * k5 - uTime * 2.1;
-      h += 0.022 * nearFade * sin(p5);
-      slope += d5 * (0.022 * nearFade * k5 * cos(p5));
+      vec2 d5 = vec2(0.58, -0.81);
+      float k5 = 6.283185307 / 4.8;
+      float p5 = dot(d5, wp.xz) * k5 - uTime * 2.05;
+      h += 0.032 * nearFade * sin(p5);
+      slope += d5 * (0.032 * nearFade * k5 * cos(p5));
 
-      vec2 d6 = vec2(-0.91, -0.41);
-      float k6 = 6.283185307 / 2.7;
-      float p6 = dot(d6, wp.xz) * k6 - uTime * 2.75;
-      h += 0.012 * nearFade * sin(p6);
-      slope += d6 * (0.012 * nearFade * k6 * cos(p6));
+      vec2 d6 = vec2(-0.88, -0.47);
+      float k6 = 6.283185307 / 3.1;
+      float p6 = dot(d6, wp.xz) * k6 - uTime * 2.65;
+      h += 0.018 * nearFade * sin(p6);
+      slope += d6 * (0.018 * nearFade * k6 * cos(p6));
     }
 
-    // Reação 3D da água ao casco (proa empurrando crista / cava atrás da popa)
-    // Amostragem fora de controle de fluxo não-uniforme para 100% compatibilidade WebGPU/WGSL.
+    // Reação 3D da superfície ao casco (amostragem em controle de fluxo uniforme para WebGPU/WGSL)
     vec2 wakeUv = (wp.xz - uWakeOrigin) / uWakeSize;
     vec4 wakeSample = texture2D(uWakeTex, clamp(wakeUv, 0.0, 1.0));
     vec2 edge = smoothstep(0.0, 0.08, wakeUv) * smoothstep(1.0, 0.92, wakeUv);
     float mask = edge.x * edge.y;
-    float wakeDisp = (wakeSample.g - 0.5) * 0.46 * mask;
-    h += wakeDisp;
+    h += (wakeSample.g - 0.5) * 0.42 * mask;
 
-    // Atenua pinçamento horizontal muito longe para manter horizonte perfeitamente reto
-    float pinchFade = 1.0 - smoothstep(120.0, 500.0, distToCam);
+    float pinchFade = 1.0 - smoothstep(110.0, 480.0, distToCam);
     vec3 displacedLocal = vec3(
       position.x + pinchXZ.x * pinchFade,
       position.y + h,
@@ -160,8 +156,7 @@ const OCEAN_VERT = /* glsl */ `
     vWorldPos = wp.xyz;
     vNormal = normalize(vec3(-slope.x, 1.0, -slope.y));
     vWaveHeight = h;
-    vCrestSharp = clamp(crestSharp, 0.0, 1.25);
-    vWakeDisp = wakeDisp;
+    vCrestEnergy = clamp(crestEnergy, 0.0, 1.2);
     vWakeUv = wakeUv;
 
     gl_Position = worldViewProjection * vec4(displacedLocal, 1.0);
@@ -169,13 +164,13 @@ const OCEAN_VERT = /* glsl */ `
 `;
 
 const OCEAN_FRAG = /* glsl */ `
+  // OCEAN_FRAG (V2 — Choppy Wave FBM analítico estilo Sea of Thieves / Seascape, ZERO manchas ou círculos)
   precision highp float;
 
   varying vec3 vWorldPos;
   varying vec3 vNormal;
   varying float vWaveHeight;
-  varying float vCrestSharp;
-  varying float vWakeDisp;
+  varying float vCrestEnergy;
   varying vec2 vWakeUv;
 
   uniform float uTime;
@@ -206,15 +201,15 @@ const OCEAN_FRAG = /* glsl */ `
     vec2 diff = wpXZ - b.xy;
     float d = length(diff);
     float r = max(0.35, b.z);
-    if (d < r + 4.8) {
-      float edgeDist = max(0.0, d - r * 0.84);
-      float collar = exp(-edgeDist * 2.0);
-      float ringWave = sin(edgeDist * 5.8 - t * 3.8 + b.w);
-      float ringMask = exp(-edgeDist * 0.80) * smoothstep(0.0, 0.28, edgeDist);
-      buoyFoam += collar * 0.92 + max(0.0, ringWave) * ringMask * 0.48;
+    if (d < r + 4.0) {
+      float edgeDist = max(0.0, d - r * 0.85);
+      float collar = exp(-edgeDist * 2.6);
+      float ringWave = sin(edgeDist * 6.0 - t * 3.8 + b.w);
+      float ringMask = exp(-edgeDist * 0.95) * smoothstep(0.0, 0.25, edgeDist);
+      buoyFoam += collar * 0.85 + max(0.0, ringWave) * ringMask * 0.35;
 
       vec2 radialDir = diff / max(d, 0.001);
-      buoySlope += radialDir * cos(edgeDist * 5.8 - t * 3.8 + b.w) * ringMask * 0.22;
+      buoySlope += radialDir * cos(edgeDist * 6.0 - t * 3.8 + b.w) * ringMask * 0.20;
     }
   }
 
@@ -235,59 +230,69 @@ const OCEAN_FRAG = /* glsl */ `
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
   }
 
-  float fbm3(vec2 p) {
+  // FBM granular puro para espuma (SEM nível-zero/isolinhas -> zero anéis ou minhocas!)
+  float granularFoamNoise(vec2 p, float t) {
+    vec2 drift = uWindDir * t * 0.22;
     float v = 0.0;
-    float a = 0.52;
-    mat2 m = mat2(0.8, -0.6, 0.6, 0.8);
-    for (int i = 0; i < 3; i++) {
-      v += a * noise2(p);
-      p = m * p * 2.05 + vec2(5.2, 1.3);
-      a *= 0.5;
+    float a = 0.50;
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    vec2 q = p * 1.45 - drift;
+    for (int i = 0; i < 4; i++) {
+      v += a * noise2(q);
+      q = rot * q * 2.18 + vec2(17.3, 9.1);
+      a *= 0.48;
     }
     return v;
   }
 
-  // Espuma orgânica rendada (teia de veios e bolhas estilo Sea of Thieves)
-  float lacyFoamPattern(vec2 xz, float t) {
-    vec2 flow = uWindDir * t * 0.22;
-    float n1 = fbm3(xz * 0.95 - flow);
-    float n2 = fbm3(xz * 1.95 + vec2(t * 0.16, -t * 0.12) + vec2(n1 * 1.4, -n1 * 1.1));
-    float web = 1.0 - abs(n2 * 2.0 - 1.0);
-    web = pow(clamp(web, 0.0, 1.0), 2.2);
-    float fine = noise2(xz * 4.6 + vec2(-t * 0.35, t * 0.28));
-    return clamp(web * 0.58 + n1 * 0.26 + fine * 0.24, 0.0, 1.0);
-  }
+  // 9 oitavas analíticas de ondas picotadas (base exp(sin(x) - 1.0) com Domain Warping).
+  void evalChoppySurface(
+    vec2 worldXZ,
+    float t,
+    float detailFade,
+    out vec2 outSlope,
+    out float outHeight
+  ) {
+    outSlope = vec2(0.0);
+    outHeight = 0.0;
+    if (detailFade <= 0.004) return;
 
-  // 4 camadas de micro-ondulações cruzadas para gerar facetas e glitter solar de diamante
-  vec2 microRippleSlope(vec2 xz, float t, float detailFade, out float sparkleNoise) {
-    if (detailFade <= 0.005) {
-      sparkleNoise = 0.0;
-      return vec2(0.0);
+    vec2 p = worldXZ;
+    float freq = 0.34;
+    float weight = 0.28;
+    float speed = 1.15;
+    float weightSum = 0.0;
+    float iter = 0.0;
+
+    float windAngle = atan(uWindDir.y, uWindDir.x);
+
+    for (int i = 0; i < 9; i++) {
+      float angle = windAngle + sin(iter * 2.39996) * 1.25 + iter * 0.62;
+      vec2 dir = vec2(cos(angle), sin(angle));
+
+      float phase = dot(dir, p) * freq - t * speed;
+      float s = sin(phase);
+      float c = cos(phase);
+
+      float wave = exp(s - 1.0);
+      float deriv = wave * c;
+
+      p -= dir * (deriv * weight * 0.42);
+
+      float w = weight * mix(detailFade, 1.0, 0.15) * clamp(1.0 - float(i) * 0.04, 0.4, 1.0);
+
+      outHeight += wave * weight;
+      outSlope += dir * (deriv * freq * w * 1.45);
+      weightSum += weight;
+
+      freq *= 1.38;
+      weight *= 0.76;
+      speed *= 1.12;
+      iter += 1.0;
     }
-    vec2 w = normalize(uWindDir + vec2(0.0001));
-    vec2 wPerp = vec2(-w.y, w.x);
 
-    vec2 uv1 = xz * 0.52 + w * t * 0.54;
-    vec2 uv2 = xz * 1.24 - w * t * 0.38 + wPerp * t * 0.32;
-    vec2 uv3 = xz * 2.65 + wPerp * t * 0.68 - w * t * 0.22;
-    vec2 uv4 = xz * 5.20 - wPerp * t * 0.85 + w * t * 0.45;
-
-    float e = 0.085;
-    float h1x = noise2(uv1 + vec2(e, 0.0)) - noise2(uv1 - vec2(e, 0.0));
-    float h1z = noise2(uv1 + vec2(0.0, e)) - noise2(uv1 - vec2(0.0, e));
-
-    float h2x = noise2(uv2 + vec2(e, 0.0)) - noise2(uv2 - vec2(e, 0.0));
-    float h2z = noise2(uv2 + vec2(0.0, e)) - noise2(uv2 - vec2(0.0, e));
-
-    float h3x = noise2(uv3 + vec2(e, 0.0)) - noise2(uv3 - vec2(e, 0.0));
-    float h3z = noise2(uv3 + vec2(0.0, e)) - noise2(uv3 - vec2(0.0, e));
-
-    float s1 = noise2(uv4);
-    float s2 = noise2(uv3 * 1.35 + vec2(7.3, -4.1));
-    sparkleNoise = s1 * s2;
-
-    vec2 slope = vec2(h1x, h1z) * 0.34 + vec2(h2x, h2z) * 0.24 + vec2(h3x, h3z) * 0.14;
-    return slope * detailFade;
+    outHeight /= max(weightSum, 0.001);
+    outSlope *= detailFade;
   }
 
   void main() {
@@ -296,11 +301,13 @@ const OCEAN_FRAG = /* glsl */ `
     vec3 V = toCam / max(dist, 0.0001);
     vec3 L = normalize(uSunDir);
 
-    float detailFade = 1.0 - smoothstep(32.0, 320.0, dist);
-    float sparkleNoise;
-    vec2 rippleSlope = microRippleSlope(vWorldPos.xz, uTime, detailFade, sparkleNoise);
+    float detailFade = 1.0 - smoothstep(22.0, 320.0, dist);
 
-    // Rastro persistente + gradiente 3D do rastro (amostragem em controle de fluxo uniforme para WebGPU/WGSL)
+    vec2 choppySlope;
+    float choppyHeight;
+    evalChoppySurface(vWorldPos.xz, uTime, detailFade, choppySlope, choppyHeight);
+
+    // --- RASTRO PERSISTENTE (amostragem em controle de fluxo uniforme para WebGPU/WGSL) ---
     vec2 edgeMask = smoothstep(0.0, 0.08, vWakeUv) * smoothstep(1.0, 0.92, vWakeUv);
     float wakeValid = edgeMask.x * edgeMask.y;
     vec2 safeUv = clamp(vWakeUv, 0.0, 1.0);
@@ -311,10 +318,10 @@ const OCEAN_FRAG = /* glsl */ `
     float gz = texture2D(uWakeTex, clamp(safeUv + vec2(0.0, texStep), 0.0, 1.0)).g
              - texture2D(uWakeTex, clamp(safeUv - vec2(0.0, texStep), 0.0, 1.0)).g;
     float wakeFoam = wCenter.r * wakeValid;
-    float wakeTurb = wCenter.b * wakeValid;
-    vec2 wakeNormalOffset = vec2(gx, gz) * 2.5 * wakeValid;
+    float wakeAerated = wCenter.b * wakeValid;
+    vec2 wakeNormalOffset = vec2(gx, gz) * 2.2 * wakeValid;
 
-    // Boias: colar de espuma e anéis concêntricos animados em volta de cada boia
+    // --- BOIAS DO PERCURSO: espuma fina e ondulação concêntrica ---
     float buoyFoam = 0.0;
     vec2 buoySlope = vec2(0.0);
     if (uBuoyCount > 0.5) accumulateBuoy(uBuoy0, vWorldPos.xz, uTime, buoyFoam, buoySlope);
@@ -326,107 +333,95 @@ const OCEAN_FRAG = /* glsl */ `
     if (uBuoyCount > 6.5) accumulateBuoy(uBuoy6, vWorldPos.xz, uTime, buoyFoam, buoySlope);
     if (uBuoyCount > 7.5) accumulateBuoy(uBuoy7, vWorldPos.xz, uTime, buoyFoam, buoySlope);
 
+    // Normal final: macro-ondas físicas + micro-ondas picotadas + rastro + boias
     vec3 N = normalize(vec3(
-      vNormal.x - rippleSlope.x - wakeNormalOffset.x - buoySlope.x,
-      vNormal.y,
-      vNormal.z - rippleSlope.y - wakeNormalOffset.y - buoySlope.y
+      vNormal.x * 1.45 - choppySlope.x - wakeNormalOffset.x - buoySlope.x,
+      1.0,
+      vNormal.z * 1.45 - choppySlope.y - wakeNormalOffset.y - buoySlope.y
     ));
 
     float ndotv = clamp(dot(N, V), 0.0, 1.0);
-    float fresnel = 0.025 + 0.975 * pow(1.0 - ndotv, 4.4);
+    float ndotl = clamp(dot(N, L), 0.0, 1.0);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - ndotv, 5.0);
 
-    // --- PALETA SEA OF THIEVES (cava profunda azul-petróleo -> turquesa-esmeralda translúcido nas cristas) ---
-    vec3 troughDeep   = vec3(0.010, 0.135, 0.255);
-    vec3 slopeMarine  = vec3(0.018, 0.350, 0.490);
-    vec3 sssTurquoise = vec3(0.045, 0.840, 0.780);
-    vec3 sssAquaGlow  = vec3(0.240, 0.960, 0.870);
+    // --- COR DO OCEANO (CONTRASTE PROFUNDO SEA OF THIEVES) ---
+    vec3 abyssTrough  = vec3(0.006, 0.068, 0.145);
+    vec3 deepMarine   = vec3(0.012, 0.175, 0.295);
+    vec3 litTeal      = vec3(0.022, 0.340, 0.455);
+    vec3 sssEmerald   = vec3(0.030, 0.720, 0.680);
+    vec3 sssBrightTip = vec3(0.160, 0.900, 0.820);
 
-    float heightT = clamp((vWaveHeight + 0.34) / 0.72, 0.0, 1.0);
-    vec3 waterBody = mix(troughDeep, slopeMarine, smoothstep(0.08, 0.78, heightT));
+    float macroHeightT = clamp((vWaveHeight + 0.34) / 0.72, 0.0, 1.0);
+    float localCrest = clamp(macroHeightT * 0.62 + choppyHeight * 0.52, 0.0, 1.0);
 
-    // Subsurface Scattering (SSS) intenso nas cristas
-    vec3 lightThrough = normalize(-L + N * 0.55);
-    float forwardScatter = pow(clamp(dot(V, lightThrough), 0.0, 1.0), 2.4);
-    float topCrest = smoothstep(0.28, 0.92, heightT) * 0.65 + smoothstep(0.22, 0.88, vCrestSharp) * 0.65;
-    float sssFactor = clamp(topCrest * (0.48 + 0.85 * forwardScatter), 0.0, 1.0);
+    vec3 waterBody = mix(abyssTrough, deepMarine, smoothstep(0.12, 0.68, localCrest));
+    waterBody = mix(waterBody, litTeal, smoothstep(0.38, 0.88, localCrest) * (0.45 + 0.55 * ndotl));
 
-    waterBody = mix(waterBody, sssTurquoise, sssFactor * 0.84);
-    waterBody = mix(waterBody, sssAquaGlow, pow(sssFactor, 2.2) * 0.58);
+    // Subsurface Scattering (SSS) seletivo nas cristas finas
+    float backScatter = pow(clamp(dot(V, normalize(-L + N * 0.42)), 0.0, 1.0), 3.0);
+    float peakMask = smoothstep(0.56, 0.94, localCrest) * (0.40 + 0.60 * smoothstep(0.20, 0.80, vCrestEnergy + choppyHeight * 0.35));
+    float sss = clamp(peakMask * (0.42 + 0.95 * backScatter), 0.0, 1.0);
 
-    // Cáusticas claras visíveis olhando para baixo perto do barco
-    float causticsMask = (1.0 - smoothstep(10.0, 62.0, dist)) * (1.0 - fresnel);
-    if (causticsMask > 0.01) {
-      float c1 = noise2(vWorldPos.xz * 1.40 + vec2(uTime * 0.34, -uTime * 0.22));
-      float c2 = noise2(vWorldPos.xz * 2.15 - vec2(uTime * 0.26, uTime * 0.30));
-      float caustic = pow(clamp(1.0 - abs(c1 - c2) * 2.8, 0.0, 1.0), 2.8);
-      waterBody += vec3(0.14, 0.48, 0.46) * caustic * causticsMask * 0.48;
-    }
+    waterBody = mix(waterBody, sssEmerald, sss * 0.82);
+    waterBody = mix(waterBody, sssBrightTip, pow(sss, 2.4) * 0.55);
 
-    // Reflexo Fresnel do céu mediterrâneo claro
+    // Água aerada turquesa sob a esteira do barco
+    float foamTex = granularFoamNoise(vWorldPos.xz, uTime);
+    float fineBubbles = noise2(vWorldPos.xz * 7.5 + vec2(uTime * 0.4, -uTime * 0.3));
+    waterBody = mix(waterBody, vec3(0.08, 0.68, 0.72), clamp(wakeAerated * (0.45 + foamTex * 0.55) * 0.65, 0.0, 0.65));
+
+    // --- REFLEXO FRESNEL DO CÉU MEDITERRÂNEO ---
     vec3 R = reflect(-V, N);
     float rUp = clamp(R.y, 0.0, 1.0);
-    vec3 skyReflect = mix(uHorizonColor, vec3(0.12, 0.48, 0.86), smoothstep(0.0, 0.58, rUp));
+    vec3 skyReflect = mix(uHorizonColor, vec3(0.04, 0.32, 0.76), smoothstep(0.0, 0.52, rUp));
+    vec3 color = mix(waterBody, skyReflect, clamp(fresnel * 0.78, 0.0, 0.84));
 
-    // Glitter Solar Estilo Sea of Thieves
+    // --- GLITTER SOLAR EM PONTOS DE DIAMANTE ---
     vec3 H = normalize(L + V);
     float ndoth = max(dot(N, H), 0.0);
-    float specBroad = pow(ndoth, 34.0) * 0.26;
-    float specPath = pow(ndoth, 210.0) * 1.40;
-    float diamondMask = smoothstep(0.38, 0.72, sparkleNoise);
-    float specSparkle = pow(ndoth, 780.0) * 4.2 * (0.45 + diamondMask * 1.55);
+    float specSheen = pow(ndoth, 95.0) * 0.16;
+    float specGlint = pow(ndoth, 460.0) * 1.45;
+    float specDiamond = pow(ndoth, 1650.0) * 5.2;
+    vec3 sunSpec = vec3(1.0, 0.96, 0.86) * (specSheen + specGlint + specDiamond);
+    color += sunSpec;
 
-    vec3 sunSpec = vec3(1.0, 0.97, 0.88) * (specBroad + specPath + specSparkle);
+    // --- ESPUMA GRANULAR NATURAL ---
+    float foamBreakup = clamp(foamTex * 0.68 + fineBubbles * 0.32, 0.0, 1.0);
 
-    vec3 color = mix(waterBody, skyReflect, clamp(fresnel * 0.82, 0.0, 0.88)) + sunSpec;
-
-    // --- ESPUMA RENDADA 3D (cristas + rastro persistente + colar do casco + boias) ---
-    float lacy = lacyFoamPattern(vWorldPos.xz, uTime);
+    float breakingPeak = vCrestEnergy * 0.72 + choppyHeight * 0.48;
+    float crestFoam = smoothstep(0.86, 1.18, breakingPeak + foamBreakup * 0.24) * smoothstep(0.32, 0.78, foamBreakup);
 
     vec2 relBoat = vWorldPos.xz - uBoatPos.xz;
     vec2 boatRight = vec2(-uBoatFwd.y, uBoatFwd.x);
     float along = dot(relBoat, uBoatFwd);
     float across = dot(relBoat, boatRight);
-    float hullDist = length(vec2(across * 1.12, (along - 0.14) * 0.66));
-    float speedFactor = clamp(uBoatSpeed / 4.0, 0.0, 1.3);
-    float hullCollar = smoothstep(1.50 + speedFactor * 0.38, 0.70, hullDist) *
-                       smoothstep(-1.45, 0.38, along) * (0.30 + speedFactor * 0.75);
+    float speedNorm = clamp(uBoatSpeed / 4.0, 0.0, 1.25);
 
-    float trailFoam = smoothstep(0.12, 0.72, wakeFoam * 1.18 + lacy * 0.42 * wakeFoam);
+    float hullEdge = length(vec2(across / 0.68, (along - 0.08) / 1.22));
+    float hullRing = smoothstep(1.38 + speedNorm * 0.18, 0.96, hullEdge) *
+                     smoothstep(0.55, 0.88, hullEdge) *
+                     (0.18 + speedNorm * 0.78);
+    float hullFoam = smoothstep(0.28, 0.78, hullRing * (0.45 + foamBreakup * 0.85));
 
-    float crestWeb = smoothstep(0.36, 0.84, vCrestSharp * (0.42 + lacy * 0.85));
-    float crestPeak = smoothstep(0.68, 1.05, vCrestSharp + lacy * 0.22);
-    float crestFoamMask = clamp(crestWeb * 0.58 + crestPeak * 0.75, 0.0, 0.92);
+    float wakeSurfaceFoam = smoothstep(0.24, 0.82, wakeFoam * (0.50 + foamBreakup * 0.88));
 
-    float buoyFoamMask = smoothstep(0.20, 0.72, buoyFoam * (0.60 + lacy * 0.60));
-
-    vec2 wDir = normalize(uWindDir + vec2(0.0001));
-    vec2 wSide = vec2(-wDir.y, wDir.x);
-    float streak = noise2(vec2(dot(vWorldPos.xz, wSide) * 0.52, dot(vWorldPos.xz, wDir) * 0.065 - uTime * 0.18));
-    float windrow = smoothstep(0.76, 0.94, streak) * 0.14 * detailFade;
+    float buoyFoamMask = smoothstep(0.26, 0.78, buoyFoam * (0.52 + foamBreakup * 0.75));
 
     float totalFoam = clamp(
-      max(
-        max(trailFoam, hullCollar * (0.55 + lacy * 0.72)),
-        max(buoyFoamMask, crestFoamMask)
-      ) + windrow,
+      max(max(wakeSurfaceFoam, hullFoam), max(buoyFoamMask, crestFoam * 0.82)),
       0.0,
       1.0
     );
 
-    float foamLit = clamp(dot(N, L) * 0.42 + 0.68, 0.58, 1.05);
-    vec3 foamSubmerged = vec3(0.42, 0.90, 0.90);
-    vec3 foamWhite = vec3(0.98, 0.995, 1.0) * foamLit;
-    vec3 foamColor = mix(foamSubmerged, foamWhite, smoothstep(0.20, 0.68, totalFoam + wakeTurb * 0.28));
+    float foamLit = clamp(ndotl * 0.35 + 0.72, 0.62, 1.04);
+    vec3 foamTint = mix(vec3(0.56, 0.86, 0.90), vec3(0.97, 0.99, 1.0) * foamLit, smoothstep(0.22, 0.72, totalFoam));
+    color = mix(color, foamTint, totalFoam * 0.92);
 
-    color = mix(color, foamColor, totalFoam * 0.95);
-
-    // Perspectiva aérea suave fundindo o oceano distante ao horizonte claro luminoso
-    float fogT = 1.0 - exp(-pow(dist * 0.00060, 1.68));
+    float fogT = 1.0 - exp(-pow(dist * 0.00056, 1.68));
     color = mix(color, uHorizonColor, clamp(fogT, 0.0, 1.0));
 
-    // Transparência real estilo Sea of Thieves: mostra o seabed turquesa ao olhar de cima perto do barco
-    float baseAlpha = mix(0.74, 0.985, clamp(fresnel * 0.92 + smoothstep(16.0, 105.0, dist) * 0.65, 0.0, 1.0));
-    float finalAlpha = clamp(max(baseAlpha, totalFoam * 0.98), 0.72, 1.0);
+    float baseAlpha = mix(0.89, 0.995, clamp(fresnel * 0.85 + smoothstep(14.0, 85.0, dist) * 0.75, 0.0, 1.0));
+    float finalAlpha = clamp(max(baseAlpha, totalFoam * 0.99), 0.88, 1.0);
 
     gl_FragColor = vec4(color, finalAlpha);
   }
@@ -690,32 +685,14 @@ export function createOceanEnvironment(scene: Scene): OceanEnvironment {
   skyDome.infiniteDistance = true;
   skyDome.renderingGroupId = 0;
 
-  // Underwater Mediterranean turquoise sandy seabed visible through transparent water near the boat.
+  // Deep natural seabed (never bright emissive cyan, preserving deep ocean trough contrast).
   const seabed = MeshBuilder.CreateGround('seabed', { width: 2600, height: 2600, subdivisions: 4 }, scene);
-  seabed.position.y = -5.8;
+  seabed.position.y = -8.5;
   const seabedMat = new StandardMaterial('seabedMat', scene);
-  const seabedTex = new DynamicTexture('seabedTex', 256, scene, true);
-  const sCtx = seabedTex.getContext();
-  sCtx.fillStyle = '#3bb8b4';
-  sCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 180; i++) {
-    const x = (i * 73) % 256;
-    const y = (i * 139) % 256;
-    const r = 14 + (i % 26);
-    const g = sCtx.createRadialGradient(x, y, 2, x, y, r);
-    g.addColorStop(0, i % 2 === 0 ? 'rgba(165, 238, 228, 0.28)' : 'rgba(20, 118, 134, 0.24)');
-    g.addColorStop(1, 'rgba(59, 184, 180, 0)');
-    sCtx.fillStyle = g;
-    sCtx.beginPath();
-    sCtx.arc(x, y, r, 0, Math.PI * 2);
-    sCtx.fill();
-  }
-  seabedTex.update();
-  seabedTex.uScale = 65;
-  seabedTex.vScale = 65;
-  seabedMat.diffuseTexture = seabedTex;
-  seabedMat.emissiveColor = new Color3(0.08, 0.30, 0.32);
-  seabedMat.specularColor = new Color3(0.0, 0.0, 0.0);
+  seabedMat.diffuseTexture = null;
+  seabedMat.diffuseColor = new Color3(0.015, 0.11, 0.18);
+  seabedMat.emissiveColor = new Color3(0.0, 0.025, 0.045);
+  seabedMat.specularColor = Color3.Black();
   seabed.material = seabedMat;
   seabed.renderingGroupId = 0;
 
@@ -769,7 +746,7 @@ export function createOceanEnvironment(scene: Scene): OceanEnvironment {
   oceanMat.setFloat('uTime', 0);
   oceanMat.setVector3('uCameraPos', new Vector3(0, 3, 28));
   oceanMat.setVector3('uSunDir', sunDir);
-  oceanMat.setColor3('uHorizonColor', new Color3(0.84, 0.95, 0.995));
+  oceanMat.setColor3('uHorizonColor', new Color3(0.76, 0.90, 0.98));
   oceanMat.setVector2('uWindDir', new Vector2(0, 1));
   oceanMat.setVector2('uWakeOrigin', new Vector2(-42, -42));
   oceanMat.setFloat('uWakeSize', 84.0);
@@ -827,7 +804,6 @@ export function createOceanEnvironment(scene: Scene): OceanEnvironment {
       oceanMat.dispose();
       seabed.dispose();
       seabedMat.dispose();
-      seabedTex.dispose();
       skyDome.dispose();
       skyMat.dispose();
       envTex.dispose();

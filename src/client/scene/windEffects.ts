@@ -132,10 +132,10 @@ export class WindAndSprayEffects {
     this.wakePatchMat.diffuseColor = new Color3(0.95, 0.98, 1.0);
     this.wakePatchMat.disableLighting = true;
     this.wakePatchMat.backFaceCulling = false;
-    this.wakePatchMat.alpha = 0.68;
+    this.wakePatchMat.alpha = 0.32;
 
     for (let i = 0; i < 64; i++) {
-      const mesh = MeshBuilder.CreateDisc(`wakePatch_${i}`, { radius: 0.42, tessellation: 12 }, scene);
+      const mesh = MeshBuilder.CreateDisc(`wakePatch_${i}`, { radius: 0.26, tessellation: 12 }, scene);
       mesh.rotation.x = Math.PI / 2;
       mesh.material = this.wakePatchMat;
       mesh.renderingGroupId = 3;
@@ -264,33 +264,32 @@ export class WindAndSprayEffects {
       s.mesh.scaling.z = 0.75 + Math.min(1.6, awSpeed * 0.11 + speedRatio * 0.65);
     }
 
-    // 2. World-anchored 3D foam patches calibrated to Optimist flat-bow chines & wide transom
+    // 2. Subtle outer foam patches complementing WakeTrailSystem (only when moving > 0.65 m/s, never stacked under hull)
     const clampedRatio = Math.max(0, Math.min(1.25, speedRatio));
-    if (boatSpeed > 0.40) {
-      const emitInterval = (0.17 - Math.min(1, clampedRatio) * 0.134) / Math.max(0.45, this.qualityScale);
+    if (boatSpeed > 0.65) {
+      const emitInterval = (0.19 - Math.min(1, clampedRatio) * 0.12) / Math.max(0.45, this.qualityScale);
       this.wakeSpawnTimer += dt;
       while (this.wakeSpawnTimer >= emitInterval) {
         this.wakeSpawnTimer -= emitInterval;
         this.wakeSideToggle = -this.wakeSideToggle;
 
-        const baseScale = 0.78 + clampedRatio * 0.82;
-        const life = 1.7 + Math.min(1.7, clampedRatio * 1.4);
+        const baseScale = 0.48 + clampedRatio * 0.42;
+        const life = 1.2 + Math.min(1.1, clampedRatio * 0.9);
+        const side = this.wakeSideToggle;
 
-        if (Math.random() > 0.45) {
-          // Flat-bow chines (along = +0.98, side = ±0.46)
-          const side = this.wakeSideToggle;
-          const px = boatX + fwdX * 0.98 + rightX * side * 0.46;
-          const pz = boatZ + fwdZ * 0.98 + rightZ * side * 0.46;
-          const vx = rightX * side * (0.48 + clampedRatio * 0.82);
-          const vz = rightZ * side * (0.48 + clampedRatio * 0.82);
-          this.spawnFoamPatch(px, pz, vx, vz, baseScale * 0.86, life, maxPatches);
+        if (Math.random() > 0.42) {
+          // Outer bow shoulders (along = +1.00, side = ±0.56)
+          const px = boatX + fwdX * 1.00 + rightX * side * 0.56;
+          const pz = boatZ + fwdZ * 1.00 + rightZ * side * 0.56;
+          const vx = rightX * side * (0.55 + clampedRatio * 0.85);
+          const vz = rightZ * side * (0.55 + clampedRatio * 0.85);
+          this.spawnFoamPatch(px, pz, vx, vz, baseScale * 0.85, life, maxPatches);
         } else {
-          // Wide Optimist transom stern (along = -1.14, side = ±0.45)
-          const sternSide = (Math.random() - 0.5) * 0.90;
-          const px = boatX - fwdX * 1.14 + rightX * sternSide;
-          const pz = boatZ - fwdZ * 1.14 + rightZ * sternSide;
-          const vx = rightX * sternSide * 0.35;
-          const vz = rightZ * sternSide * 0.35;
+          // Outer stern quarters (along = -1.16, side = ±0.50), never stacked in center
+          const px = boatX - fwdX * 1.16 + rightX * side * 0.50;
+          const pz = boatZ - fwdZ * 1.16 + rightZ * side * 0.50;
+          const vx = rightX * side * (0.38 + clampedRatio * 0.55);
+          const vz = rightZ * side * (0.38 + clampedRatio * 0.55);
           this.spawnFoamPatch(px, pz, vx, vz, baseScale, life, maxPatches);
         }
       }
@@ -318,17 +317,17 @@ export class WindAndSprayEffects {
         );
       }
 
-      // Extra white foam patches on both bow chines during slam
+      // Extra subtle outer foam patches on bow chines during slam
       for (const side of [-1, 1]) {
-        const px = boatX + fwdX * 1.02 + rightX * side * 0.50;
-        const pz = boatZ + fwdZ * 1.02 + rightZ * side * 0.50;
+        const px = boatX + fwdX * 1.02 + rightX * side * 0.56;
+        const pz = boatZ + fwdZ * 1.02 + rightZ * side * 0.56;
         this.spawnFoamPatch(
           px,
           pz,
-          rightX * side * (0.9 + slamImpact * 1.1),
-          rightZ * side * (0.9 + slamImpact * 1.1),
-          1.05 + slamImpact * 0.65,
-          2.2,
+          rightX * side * (0.95 + slamImpact * 1.15),
+          rightZ * side * (0.95 + slamImpact * 1.15),
+          0.62 + slamImpact * 0.38,
+          1.4,
           maxPatches
         );
       }
@@ -347,16 +346,18 @@ export class WindAndSprayEffects {
       p.vz *= Math.pow(0.35, dt);
       const age = 1 - p.life / p.maxLife;
       const waveY = sampleOceanWave(p.x, p.z, timeSeconds).height;
-      const liftY = 0.045 + clampedRatio * 0.025;
+      const liftY = 0.04 + clampedRatio * 0.02;
       p.mesh.position.set(p.x, waveY + liftY, p.z);
       p.mesh.rotation.y = p.rotY;
-      const fadeEnvelope = age < 0.7 ? 0.75 + age * 1.35 : ((1 - age) / 0.3) * 1.65;
-      const sc = Math.max(0.05, p.baseScale * fadeEnvelope);
+      // Smooth fade-in over first 15%, cubic fade-out toward end of life
+      const fadeIn = Math.min(1, age / 0.15);
+      const fadeOut = Math.pow(Math.max(0, 1 - age), 3);
+      const sc = Math.max(0.03, p.baseScale * fadeIn * (0.65 + age * 0.95) * (0.25 + 0.75 * fadeOut));
       p.mesh.scaling.set(sc, sc, sc);
     }
 
     // 3. Continuous bow spray fan kicking up off both sides of the flat bow
-    if (speedRatio > 0.22 && boatSpeed > 0.75) {
+    if (speedRatio > 0.35 && boatSpeed > 1.0) {
       const sprayIntensity = Math.min(1.8, (speedRatio - 0.18) * 2.1);
       this.spraySpawnAccum += dt * (sprayIntensity * 46 * this.qualityScale);
       while (this.spraySpawnAccum >= 1) {

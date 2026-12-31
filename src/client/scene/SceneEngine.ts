@@ -130,15 +130,15 @@ export class SceneEngine {
     pipeline.samples = 4;
     pipeline.fxaaEnabled = true;
     pipeline.bloomEnabled = true;
-    pipeline.bloomThreshold = 0.88;
-    pipeline.bloomWeight = 0.30;
+    pipeline.bloomThreshold = 1.08;
+    pipeline.bloomWeight = 0.26;
     pipeline.bloomKernel = 56;
     pipeline.bloomScale = 0.5;
     pipeline.imageProcessingEnabled = true;
     pipeline.imageProcessing.toneMappingEnabled = true;
     pipeline.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-    pipeline.imageProcessing.exposure = 1.02;
-    pipeline.imageProcessing.contrast = 1.10;
+    pipeline.imageProcessing.exposure = 1.00;
+    pipeline.imageProcessing.contrast = 1.14;
     this.pipeline = pipeline;
 
     if (this.latestState) {
@@ -174,7 +174,7 @@ export class SceneEngine {
       this.pipeline.samples = q === 'high' ? 4 : q === 'balanced' ? 2 : 1;
       this.pipeline.fxaaEnabled = true;
       this.pipeline.bloomEnabled = q !== 'low';
-      this.pipeline.bloomWeight = q === 'high' ? 0.30 : 0.22;
+      this.pipeline.bloomWeight = q === 'high' ? 0.26 : 0.18;
     }
 
     if (this.shadowGenerator) {
