@@ -385,7 +385,8 @@ export function resolveCollisions(
     }
   }
 
-  // 2. Boat-to-boat collisions.
+  // 2. Boat-to-boat collisions (no physical repulsion/bounce so boats pass cleanly through each other
+  // without latency rubber-banding; overlap still arbitrates right-of-way and applies +15s penalty).
   const windUpX = Math.sin(windFromRad);
   const windUpZ = -Math.cos(windFromRad);
 
@@ -399,22 +400,8 @@ export function resolveCollisions(
       const dx = b.x - a.x;
       const dz = b.z - a.z;
       const d = Math.hypot(dx, dz);
-      const minDist = BOAT_RADIUS_M * 2;
+      const minDist = BOAT_RADIUS_M * 1.85;
       if (d < minDist && d > 0.0001) {
-        const nx = dx / d;
-        const nz = dz / d;
-        const overlap = (minDist - d) * 0.5 + 0.12;
-        a.x -= nx * overlap;
-        a.z -= nz * overlap;
-        b.x += nx * overlap;
-        b.z += nz * overlap;
-
-        // Damped bounce.
-        a.vx = a.vx * 0.65 - nx * 0.6;
-        a.vz = a.vz * 0.65 - nz * 0.6;
-        b.vx = b.vx * 0.65 + nx * 0.6;
-        b.vz = b.vz * 0.65 + nz * 0.6;
-
         const pairKey = a.id < b.id ? `boat:${a.id}:${b.id}` : `boat:${b.id}:${a.id}`;
         const last = cooldowns.get(pairKey) ?? 0;
         if (nowMs - last >= COLLISION_COOLDOWN_MS) {

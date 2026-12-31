@@ -1,7 +1,9 @@
 import Peer, { type DataConnection } from 'peerjs';
 import {
   ClientMessageSchema,
+  MAX_PLAYERS,
   type BoatInput,
+  type ClientBoatPose,
   type ClientMessage,
   type RoomStateSnapshot,
   type ServerMessage
@@ -28,9 +30,21 @@ export class WebRtcRoomTransport {
   private roomCode: string | null = null;
   private isHost = false;
   private loopTimer: number | null = null;
+  private directoryTimer: number | null = null;
+  private lastDirectoryPushMs = 0;
+  private roomCreatedAtMs = 0;
   private tickCount = 0;
   private lastTickMs = 0;
   private readonly callbacks: NetCallbacks;
+
+  private readonly handleBeforeUnload = (): void => {
+    if (this.isHost && this.roomCode) {
+      void fetch(`/api/rooms?code=${encodeURIComponent(this.roomCode)}`, {
+        method: 'DELETE',
+        keepalive: true
+      }).catch(() => {});
+    }
+  };
 
   constructor(callbacks: NetCallbacks) {
     this.callbacks = callbacks;
@@ -69,6 +83,28 @@ export class WebRtcRoomTransport {
     }
   }
 
+  sendBoatPose(pose: ClientBoatPose): void {
+    if (this.isHost) {
+      if (this.manager && this.localPlayerId) {
+        this.manager.applyClientPose(this.localPlayerId, pose);
+      }
+      return;
+    }
+    if (this.hostConn && this.hostConn.open) {
+      this.hostConn.send({ type: 'boat_pose', pose } satisfies ClientMessage);
+    }
+  }
+
+  sendPing(): void {
+    if (this.isHost) {
+      this.callbacks.onPingUpdate?.(0, 0);
+      return;
+    }
+    if (this.hostConn && this.hostConn.open) {
+      this.hostConn.send({ type: 'ping', clientSentMs: Date.now() } satisfies ClientMessage);
+    }
+  }
+
   retryReconnect(): void {
     if (!this.isHost && this.roomCode && this.localPlayerId && this.peer) {
       this.callbacks.onConnectionStatus('reconnecting');
@@ -94,8 +130,18 @@ export class WebRtcRoomTransport {
     this.manager = rm;
     this.localPlayerId = res.playerId;
     this.roomCode = res.code;
+    this.roomCreatedAtMs = Date.now();
     this.callbacks.onConnectionStatus('connected');
+    this.callbacks.onPingUpdate?.(0, 0);
     this.callbacks.onWelcome(res.playerId, res.state);
+
+    window.addEventListener('beforeunload', this.handleBeforeUnload);
+    this.publishRoomDirectory(res.state, true);
+    this.directoryTimer = window.setInterval(() => {
+      if (!this.manager || !this.roomCode) return;
+      const snap = this.manager.getRoomSnapshot(this.roomCode);
+      if (snap) this.publishRoomDirectory(snap, true);
+    }, 12_000);
 
     // Open Host WebRTC peer with deterministic room-code ID so friends join by code!
     const peer = new Peer(`${PEER_PREFIX}${res.code}`);
@@ -141,6 +187,11 @@ export class WebRtcRoomTransport {
       if (!parsed.success || !this.manager) return;
       const msg = parsed.data;
 
+      if (msg.type === 'ping') {
+        conn.send({ type: 'pong', clientSentMs: msg.clientSentMs, serverNowMs: Date.now() } satisfies ServerMessage);
+        return;
+      }
+
       if (msg.type === 'join_room') {
         const res = this.manager.joinRoom(msg.code, msg.nick);
         if (!res.ok) {
@@ -175,6 +226,8 @@ export class WebRtcRoomTransport {
         if (res) this.emitStateToAll(res.state);
       } else if (msg.type === 'input') {
         this.manager.setInput(pid, msg.input);
+      } else if (msg.type === 'boat_pose') {
+        this.manager.applyClientPose(pid, msg.pose);
       } else if (msg.type === 'leave_room') {
         this.removeGuestConn(conn, true);
       }
@@ -250,6 +303,11 @@ export class WebRtcRoomTransport {
         this.callbacks.onWelcome(msg.playerId, msg.state);
       } else if (msg.type === 'state') {
         this.callbacks.onState(msg.state);
+      } else if (msg.type === 'pong') {
+        const now = Date.now();
+        const rtt = Math.max(0, Math.round(now - msg.clientSentMs));
+        const offset = Math.round(msg.serverNowMs - (msg.clientSentMs + rtt / 2));
+        this.callbacks.onPingUpdate?.(rtt, offset);
       } else if (msg.type === 'penalty') {
         this.callbacks.onPenalty(msg.event);
       } else if (msg.type === 'host_transferred') {
@@ -269,6 +327,31 @@ export class WebRtcRoomTransport {
   private emitStateToAll(state: RoomStateSnapshot): void {
     this.callbacks.onState(state);
     this.broadcastToGuests({ type: 'state', state });
+    if (this.isHost) {
+      this.publishRoomDirectory(state, false);
+    }
+  }
+
+  private publishRoomDirectory(state: RoomStateSnapshot, force: boolean): void {
+    const now = Date.now();
+    if (!force && now - this.lastDirectoryPushMs < 2500) return;
+    this.lastDirectoryPushMs = now;
+    const hostPlayer = state.players.find((p) => p.isHost) ?? state.players[0];
+    if (!hostPlayer) return;
+    void fetch('/api/rooms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: state.code,
+        hostNick: hostPlayer.nick,
+        playerCount: state.players.filter((p) => p.connected).length,
+        maxPlayers: MAX_PLAYERS,
+        phase: state.phase,
+        createdAtMs: this.roomCreatedAtMs || now
+      })
+    }).catch(() => {
+      // Directory unavailable in offline/dev mode; room still works via direct code.
+    });
   }
 
   private broadcastToGuests(msg: ServerMessage): void {
@@ -278,6 +361,17 @@ export class WebRtcRoomTransport {
   }
 
   private leave(): void {
+    window.removeEventListener('beforeunload', this.handleBeforeUnload);
+    if (this.directoryTimer !== null) {
+      window.clearInterval(this.directoryTimer);
+      this.directoryTimer = null;
+    }
+    if (this.isHost && this.roomCode) {
+      void fetch(`/api/rooms?code=${encodeURIComponent(this.roomCode)}`, {
+        method: 'DELETE',
+        keepalive: true
+      }).catch(() => {});
+    }
     if (this.loopTimer !== null) {
       window.clearInterval(this.loopTimer);
       this.loopTimer = null;

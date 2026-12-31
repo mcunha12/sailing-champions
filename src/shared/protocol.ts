@@ -30,13 +30,42 @@ export const BoatInputSchema = z.object({
 
 export type BoatInput = z.infer<typeof BoatInputSchema>;
 
+export const TelltaleStateSchema = z.enum(['streaming', 'luffing', 'stalled']);
+
+export const ClientBoatPoseSchema = z.object({
+  x: z.number().finite(),
+  z: z.number().finite(),
+  vx: z.number().finite(),
+  vz: z.number().finite(),
+  heading: z.number().finite(),
+  speed: z.number().finite().min(0).max(15),
+  heel: z.number().finite(),
+  pitch: z.number().finite(),
+  rudder: z.number().finite(),
+  sailAngle: z.number().finite(),
+  sailSheet: z.number().finite(),
+  daggerNotch: DaggerNotchSchema,
+  telltaleInner: TelltaleStateSchema,
+  telltaleOuter: TelltaleStateSchema,
+  luffAmount: z.number().finite(),
+  sailEfficiency: z.number().finite(),
+  speedRatio: z.number().finite(),
+  legSpeedRatio: z.number().finite(),
+  awa: z.number().finite()
+});
+
+export type ClientBoatPose = z.infer<typeof ClientBoatPoseSchema>;
+
 export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('create_room'), nick: z.string() }),
   z.object({ type: z.literal('join_room'), nick: z.string(), code: z.string() }),
   z.object({ type: z.literal('reconnect'), code: z.string(), playerId: z.string() }),
+  z.object({ type: z.literal('list_rooms') }),
+  z.object({ type: z.literal('ping'), clientSentMs: z.number().finite() }),
   z.object({ type: z.literal('toggle_ready') }),
   z.object({ type: z.literal('force_init') }),
   z.object({ type: z.literal('input'), input: BoatInputSchema }),
+  z.object({ type: z.literal('boat_pose'), pose: ClientBoatPoseSchema }),
   z.object({ type: z.literal('new_race') }),
   z.object({ type: z.literal('leave_room') })
 ]);
@@ -59,11 +88,23 @@ export interface LobbyPlayer {
   connected: boolean;
 }
 
+export interface PublicRoomSummary {
+  code: string;
+  hostNick: string;
+  playerCount: number;
+  maxPlayers: number;
+  phase: RoomPhase;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 export interface BoatSnapshot {
   id: string;
   nick: string;
   x: number;
   z: number;
+  vx?: number;
+  vz?: number;
   heading: number;
   speed: number;
   heel: number;
@@ -118,6 +159,9 @@ export interface RoomStateSnapshot {
   raceTimeSeconds: number;
   countdownSeconds: number;
   finishCutoffRemainingSeconds: number | null;
+  serverNowMs?: number;
+  raceStartEpochMs?: number | null;
+  windSeed?: number;
   windDirRad: number;
   windSpeedKts: number;
   players: LobbyPlayer[];
@@ -128,6 +172,8 @@ export interface RoomStateSnapshot {
 export type ServerMessage =
   | { type: 'welcome'; playerId: string; state: RoomStateSnapshot }
   | { type: 'state'; state: RoomStateSnapshot }
+  | { type: 'room_list'; rooms: PublicRoomSummary[] }
+  | { type: 'pong'; clientSentMs: number; serverNowMs: number }
   | { type: 'penalty'; event: PenaltyEvent }
   | { type: 'host_transferred'; newHostId: string }
   | { type: 'error'; code: 'nick_invalido' | 'codigo_invalido' | 'sala_cheia' | 'regata_andamento' | 'desconhecido'; message: string };

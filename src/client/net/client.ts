@@ -1,8 +1,10 @@
 import {
   RECONNECT_WINDOW_MS,
   type BoatInput,
+  type ClientBoatPose,
   type ClientMessage,
   type PenaltyEvent,
+  type PublicRoomSummary,
   type RoomStateSnapshot,
   type ServerMessage
 } from '../../shared/protocol.ts';
@@ -17,6 +19,7 @@ export interface NetCallbacks {
   onHostTransferred: (newHostId: string) => void;
   onError: (code: string, message: string) => void;
   onConnectionStatus: (status: ConnectionStatus) => void;
+  onPingUpdate?: (pingMs: number, clockOffsetMs: number) => void;
 }
 
 /**
@@ -29,6 +32,7 @@ export class GameNetClient {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
   private lostTimer: number | null = null;
+  private pingTimer: number | null = null;
   private lastSession: { code: string; playerId: string } | null = null;
   private pendingQueue: ClientMessage[] = [];
   private closedManually = false;
@@ -44,6 +48,7 @@ export class GameNetClient {
   }
 
   connect(): void {
+    this.startPingLoop();
     if (this.useWebRtc) {
       if (!this.webrtc) {
         this.webrtc = new WebRtcRoomTransport(this.callbacks);
@@ -89,6 +94,11 @@ export class GameNetClient {
         this.callbacks.onWelcome(msg.playerId, msg.state);
       } else if (msg.type === 'state') {
         this.callbacks.onState(msg.state);
+      } else if (msg.type === 'pong') {
+        const now = Date.now();
+        const rtt = Math.max(0, Math.round(now - msg.clientSentMs));
+        const offset = Math.round(msg.serverNowMs - (msg.clientSentMs + rtt / 2));
+        this.callbacks.onPingUpdate?.(rtt, offset);
       } else if (msg.type === 'penalty') {
         this.callbacks.onPenalty(msg.event);
       } else if (msg.type === 'host_transferred') {
@@ -140,6 +150,32 @@ export class GameNetClient {
     }
   }
 
+  sendBoatPose(pose: ClientBoatPose): void {
+    if (this.useWebRtc) {
+      this.webrtc?.sendBoatPose(pose);
+      return;
+    }
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.sendRaw({ type: 'boat_pose', pose });
+    }
+  }
+
+  async fetchPublicRooms(): Promise<{ rooms: PublicRoomSummary[]; pingMs: number }> {
+    const t0 = performance.now();
+    try {
+      const resp = await fetch('/api/rooms', { cache: 'no-store' });
+      const pingMs = Math.max(1, Math.round(performance.now() - t0));
+      if (!resp.ok) return { rooms: [], pingMs };
+      const data = (await resp.json()) as { rooms?: PublicRoomSummary[] };
+      return {
+        rooms: Array.isArray(data.rooms) ? data.rooms : [],
+        pingMs
+      };
+    } catch {
+      return { rooms: [], pingMs: Math.max(1, Math.round(performance.now() - t0)) };
+    }
+  }
+
   retryReconnect(): void {
     if (this.useWebRtc) {
       this.webrtc?.retryReconnect();
@@ -159,10 +195,25 @@ export class GameNetClient {
   dispose(): void {
     this.closedManually = true;
     this.clearTimers();
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
     this.webrtc?.dispose();
     this.webrtc = null;
     this.ws?.close();
     this.ws = null;
+  }
+
+  private startPingLoop(): void {
+    if (this.pingTimer !== null) return;
+    this.pingTimer = window.setInterval(() => {
+      if (this.useWebRtc) {
+        this.webrtc?.sendPing();
+      } else if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.sendRaw({ type: 'ping', clientSentMs: Date.now() });
+      }
+    }, 2000);
   }
 
   private sendRaw(msg: ClientMessage): void {

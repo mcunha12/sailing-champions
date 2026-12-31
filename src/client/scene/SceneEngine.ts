@@ -9,7 +9,15 @@ import {
   Vector3,
   WebGPUEngine
 } from '@babylonjs/core';
-import type { BoatSnapshot, RoomStateSnapshot } from '../../shared/protocol.ts';
+import type { BoatInput, BoatSnapshot, ClientBoatPose, RoomStateSnapshot } from '../../shared/protocol.ts';
+import {
+  computeWindShadowFactor,
+  createBoatPhysics,
+  resolveCollisions,
+  stepBoatPhysics,
+  type BoatPhysicsState
+} from '../../shared/physics.ts';
+import { sampleWind } from '../../shared/wind.ts';
 import { createOceanEnvironment, type OceanEnvironment } from './ocean.ts';
 import { OptimistBoatMesh, type OptimistVisualState } from './optimist.ts';
 import { CourseMarkers } from './buoys.ts';
@@ -49,7 +57,17 @@ export class SceneEngine {
   private idleBoat: OptimistBoatMesh | null = null;
   private shadowGenerator: ShadowGenerator | null = null;
   private pipeline: DefaultRenderingPipeline | null = null;
-  private readonly boats = new Map<string, { mesh: OptimistBoatMesh; current: OptimistVisualState; target: OptimistVisualState }>();
+  private readonly boats = new Map<
+    string,
+    {
+      mesh: OptimistBoatMesh;
+      current: OptimistVisualState;
+      target: OptimistVisualState;
+      targetVx: number;
+      targetVz: number;
+      lastTargetPerfMs: number;
+    }
+  >();
 
   private disposed = false;
   private startPerfMs = performance.now();
@@ -58,6 +76,16 @@ export class SceneEngine {
   private latestState: RoomStateSnapshot | null = null;
   private isLiveRace = false;
   private settings: GameSettings = getDefaultSettings();
+
+  // Client-sided physics for own boat (0ms input lag) synced with raceStartEpochMs + NTP clock offset.
+  private localInput: BoatInput = { steer: 0, sheet: 0, daggerDelta: 0 };
+  private pendingDaggerDelta = 0;
+  private clockOffsetMs = 0;
+  private localHeroPhysics: BoatPhysicsState | null = null;
+  private localHeroRaceKey = '';
+  private localBuoyCooldowns = new Map<string, number>();
+  private poseSendAccum = 0;
+  private onLocalBoatPose: ((pose: ClientBoatPose) => void) | null = null;
 
   constructor(container: HTMLElement) {
     this.canvas = document.createElement('canvas');
@@ -204,6 +232,22 @@ export class SceneEngine {
     this.cameraController?.resetBehindBoat();
   }
 
+  public setLocalInput(input: BoatInput): void {
+    this.localInput.steer = input.steer;
+    this.localInput.sheet = input.sheet;
+    if (input.daggerDelta !== 0) {
+      this.pendingDaggerDelta += input.daggerDelta;
+    }
+  }
+
+  public setClockOffset(offsetMs: number): void {
+    this.clockOffsetMs = offsetMs;
+  }
+
+  public setLocalPoseCallback(cb: ((pose: ClientBoatPose) => void) | null): void {
+    this.onLocalBoatPose = cb;
+  }
+
   syncRoomState(state: RoomStateSnapshot | null, playerId: string | null): void {
     this.latestState = state;
     this.heroId = playerId;
@@ -215,10 +259,20 @@ export class SceneEngine {
     this.idleBoat.setVisible(!racingOrStart);
 
     if (!state || !racingOrStart) {
+      this.localHeroPhysics = null;
+      this.localHeroRaceKey = '';
+      this.localBuoyCooldowns.clear();
       for (const entry of this.boats.values()) {
         entry.mesh.setVisible(false);
       }
       return;
+    }
+
+    const raceKey = `${state.code}:${state.raceIndex}`;
+    if (raceKey !== this.localHeroRaceKey) {
+      this.localHeroRaceKey = raceKey;
+      this.localHeroPhysics = null;
+      this.localBuoyCooldowns.clear();
     }
 
     this.audio.checkStartHorn(state.countdownSeconds, state.phase === 'pre_start');
@@ -246,8 +300,12 @@ export class SceneEngine {
       };
 
       const existing = this.boats.get(b.id);
+      const nowPerf = performance.now();
       if (existing) {
         existing.target = nextTarget;
+        existing.targetVx = b.vx ?? 0;
+        existing.targetVz = b.vz ?? 0;
+        existing.lastTargetPerfMs = nowPerf;
         existing.mesh.setVisible(true);
       } else {
         const isHero = b.id === playerId;
@@ -258,7 +316,26 @@ export class SceneEngine {
             this.shadowGenerator.addShadowCaster(m, true);
           }
         }
-        this.boats.set(b.id, { mesh, current: { ...nextTarget }, target: nextTarget });
+        this.boats.set(b.id, {
+          mesh,
+          current: { ...nextTarget },
+          target: nextTarget,
+          targetVx: b.vx ?? 0,
+          targetVz: b.vz ?? 0,
+          lastTargetPerfMs: nowPerf
+        });
+      }
+
+      if (b.id === playerId && !this.localHeroPhysics) {
+        const ph = createBoatPhysics(b.id, b.x, b.z, b.heading);
+        ph.vx = b.vx ?? 0;
+        ph.vz = b.vz ?? 0;
+        ph.speed = b.speed;
+        ph.sailSheet = b.sailSheet;
+        ph.sailAngle = b.sailAngle;
+        ph.daggerNotch = b.daggerNotch;
+        ph.ghost = b.ghost;
+        this.localHeroPhysics = ph;
       }
     });
 
@@ -292,8 +369,20 @@ export class SceneEngine {
     let heroSpeedRatio = 0.2;
     let heroSlamImpact = 0;
     const wakeSamples: WakeBoatSample[] = [];
-    const windDirRad = this.latestState?.windDirRad ?? 0;
-    const windSpeedKts = this.latestState?.windSpeedKts ?? 12;
+    let windDirRad = this.latestState?.windDirRad ?? 0;
+    let windSpeedKts = this.latestState?.windSpeedKts ?? 12;
+
+    // Synchronized race clock (shared across all clients via raceStartEpochMs + NTP offset).
+    const syncedRaceTime =
+      this.isLiveRace && this.latestState?.raceStartEpochMs
+        ? Math.max(0, (Date.now() + this.clockOffsetMs - this.latestState.raceStartEpochMs) / 1000)
+        : elapsed;
+    const windSeed = this.latestState?.windSeed ?? 0;
+    if (this.isLiveRace && this.latestState?.raceStartEpochMs) {
+      const localWind = sampleWind(focusX, focusZ, syncedRaceTime, windSeed);
+      windDirRad = localWind.fromRad;
+      windSpeedKts = localWind.speedKts;
+    }
 
     if (!this.isLiveRace) {
       const idleHeading = -0.42 + Math.sin(elapsed * 0.35) * 0.04;
@@ -332,11 +421,101 @@ export class SceneEngine {
       this.camera.setTarget(new Vector3(1.8, 1.35, 16.0));
     } else {
       const smooth = Math.min(1, dt * 11);
-      for (const entry of this.boats.values()) {
+      const canSimHeroLocally =
+        this.localHeroPhysics !== null &&
+        this.latestState !== null &&
+        (this.latestState.phase === 'pre_start' || this.latestState.phase === 'racing');
+
+      if (canSimHeroLocally && this.localHeroPhysics) {
+        const heroSnap = this.heroId ? this.latestState?.boats.find((b) => b.id === this.heroId) : undefined;
+        this.localHeroPhysics.ghost = heroSnap?.ghost ?? false;
+
+        // Build lightweight rival list for aerodynamic wind shadow (dirty air).
+        const otherPhysics: BoatPhysicsState[] = [this.localHeroPhysics];
+        for (const [id, entry] of this.boats.entries()) {
+          if (id === this.heroId || entry.current.ghost) continue;
+          const proxy = createBoatPhysics(id, entry.current.x, entry.current.z, entry.current.heading);
+          otherPhysics.push(proxy);
+        }
+        const shadow = computeWindShadowFactor(this.localHeroPhysics, otherPhysics, windDirRad);
+
+        const subSteps = 4;
+        const subDt = dt / subSteps;
+        const stepInput: BoatInput = {
+          steer: this.localInput.steer,
+          sheet: this.localInput.sheet,
+          daggerDelta: Math.sign(this.pendingDaggerDelta)
+        };
+        if (this.pendingDaggerDelta !== 0) {
+          this.pendingDaggerDelta -= Math.sign(this.pendingDaggerDelta);
+        }
+        for (let s = 0; s < subSteps; s++) {
+          const subIn = s === 0 ? stepInput : { steer: stepInput.steer, sheet: stepInput.sheet, daggerDelta: 0 };
+          stepBoatPhysics(this.localHeroPhysics, subIn, subDt, syncedRaceTime + s * subDt, windSeed, shadow);
+        }
+        // Static buoy collision locally so the boat never passes through buoys while sailing client-sided.
+        resolveCollisions([this.localHeroPhysics], this.localBuoyCooldowns, Date.now(), windDirRad);
+
+        this.poseSendAccum += dt;
+        if (this.poseSendAccum >= 0.066 && this.onLocalBoatPose) {
+          this.poseSendAccum = 0;
+          const ph = this.localHeroPhysics;
+          this.onLocalBoatPose({
+            x: Number(ph.x.toFixed(2)),
+            z: Number(ph.z.toFixed(2)),
+            vx: Number(ph.vx.toFixed(2)),
+            vz: Number(ph.vz.toFixed(2)),
+            heading: Number(ph.heading.toFixed(4)),
+            speed: Number(ph.speed.toFixed(2)),
+            heel: Number(ph.heel.toFixed(3)),
+            pitch: Number(ph.pitch.toFixed(3)),
+            rudder: Number(ph.rudder.toFixed(3)),
+            sailAngle: Number(ph.sailAngle.toFixed(3)),
+            sailSheet: Number(ph.sailSheet.toFixed(3)),
+            daggerNotch: ph.daggerNotch,
+            telltaleInner: ph.telltaleInner,
+            telltaleOuter: ph.telltaleOuter,
+            luffAmount: Number(ph.luffAmount.toFixed(2)),
+            sailEfficiency: Number(ph.sailEfficiency.toFixed(2)),
+            speedRatio: Number(ph.speedRatio.toFixed(2)),
+            legSpeedRatio: Number(ph.legSpeedRatio.toFixed(2)),
+            awa: Number(ph.awa.toFixed(3))
+          });
+        }
+      }
+
+      for (const [id, entry] of this.boats.entries()) {
         const c = entry.current;
+        if (id === this.heroId && canSimHeroLocally && this.localHeroPhysics) {
+          const ph = this.localHeroPhysics;
+          c.x = ph.x;
+          c.z = ph.z;
+          c.heading = ph.heading;
+          c.speed = ph.speed;
+          c.heel = ph.heel;
+          c.pitch = ph.pitch;
+          c.rudder = ph.rudder;
+          c.sailAngle = ph.sailAngle;
+          c.daggerNotch = ph.daggerNotch;
+          c.telltaleInner = ph.telltaleInner;
+          c.telltaleOuter = ph.telltaleOuter;
+          c.luffAmount = ph.luffAmount;
+          c.sailEfficiency = ph.sailEfficiency;
+          c.speedRatio = ph.speedRatio;
+          c.awa = ph.awa;
+          c.ghost = ph.ghost;
+          entry.mesh.update(c, syncedRaceTime, dt);
+          continue;
+        }
+
+        // Rival boats: dead-reckoning extrapolation (clamped to 120ms) + smooth exponential interpolation.
         const t = entry.target;
-        c.x += (t.x - c.x) * smooth;
-        c.z += (t.z - c.z) * smooth;
+        const extrapSec = Math.min(0.12, Math.max(0, (nowMs - entry.lastTargetPerfMs) / 1000));
+        const predX = t.x + entry.targetVx * extrapSec;
+        const predZ = t.z + entry.targetVz * extrapSec;
+
+        c.x += (predX - c.x) * smooth;
+        c.z += (predZ - c.z) * smooth;
         c.heading = lerpAngle(c.heading, t.heading, smooth);
         c.speed += (t.speed - c.speed) * smooth;
         c.heel += (t.heel - c.heel) * smooth;
@@ -351,7 +530,7 @@ export class SceneEngine {
         c.speedRatio += (t.speedRatio - c.speedRatio) * smooth;
         c.awa = lerpAngle(c.awa, t.awa, smooth);
         c.ghost = t.ghost;
-        entry.mesh.update(c, elapsed, dt);
+        entry.mesh.update(c, syncedRaceTime, dt);
       }
 
       const heroEntry = (this.heroId ? this.boats.get(this.heroId) : undefined) ?? this.boats.values().next().value;
@@ -393,15 +572,16 @@ export class SceneEngine {
       }
     }
 
+    const visualTime = this.isLiveRace ? syncedRaceTime : elapsed;
     this.windSock.setVisible(this.isLiveRace);
     if (this.isLiveRace) {
-      this.windSock.update(focusX, focusZ, windDirRad, windSpeedKts, elapsed);
+      this.windSock.update(focusX, focusZ, windDirRad, windSpeedKts, visualTime);
     }
 
     if (this.wakeTrail) {
       this.wakeTrail.update(focusX, focusZ, wakeSamples, dt);
       this.ocean.update(
-        elapsed,
+        visualTime,
         focusX,
         focusZ,
         this.camera.position,
@@ -417,7 +597,7 @@ export class SceneEngine {
     }
     this.windEffects.update(
       dt,
-      elapsed,
+      visualTime,
       focusX,
       focusZ,
       heroHeading,
@@ -427,7 +607,7 @@ export class SceneEngine {
       windSpeedKts,
       heroSlamImpact
     );
-    this.markers.update(elapsed);
+    this.markers.update(visualTime);
     this.scene.render();
   }
 

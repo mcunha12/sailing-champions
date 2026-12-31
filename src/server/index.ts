@@ -38,13 +38,22 @@ function broadcastRoom(code: string, msg: ServerMessage): void {
 }
 
 const server = http.createServer((req, res) => {
+  const reqPath = (req.url ?? '/').split('?')[0] ?? '/';
+  if (reqPath === '/api/rooms') {
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store'
+    });
+    res.end(JSON.stringify({ rooms: manager.listPublicRooms(), serverNowMs: Date.now() }));
+    return;
+  }
+
   if (!fs.existsSync(DIST_DIR)) {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Sailor Game WebSocket server running. Use Vite dev server on :5173.');
     return;
   }
 
-  const reqPath = (req.url ?? '/').split('?')[0] ?? '/';
   const safePath = path.normalize(reqPath).replace(/^(\.\.[/\\])+/, '');
   let filePath = path.join(DIST_DIR, safePath === '/' ? 'index.html' : safePath);
   if (!filePath.startsWith(DIST_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
@@ -74,6 +83,16 @@ wss.on('connection', (ws) => {
     }
 
     const msg = parsed.data;
+
+    if (msg.type === 'list_rooms') {
+      send(ws, { type: 'room_list', rooms: manager.listPublicRooms() });
+      return;
+    }
+
+    if (msg.type === 'ping') {
+      send(ws, { type: 'pong', clientSentMs: msg.clientSentMs, serverNowMs: Date.now() });
+      return;
+    }
 
     if (msg.type === 'create_room') {
       const res = manager.createRoom(msg.nick);
@@ -136,6 +155,11 @@ wss.on('connection', (ws) => {
 
     if (msg.type === 'input') {
       manager.setInput(playerId, msg.input);
+      return;
+    }
+
+    if (msg.type === 'boat_pose') {
+      manager.applyClientPose(playerId, msg.pose);
       return;
     }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { PenaltyReason, RoomStateSnapshot } from '../shared/protocol.ts';
+import type { PenaltyReason, PublicRoomSummary, RoomStateSnapshot } from '../shared/protocol.ts';
 import { GameNetClient, type ConnectionStatus } from './net/client.ts';
 import { SceneEngine } from './scene/SceneEngine.ts';
 import { Entrada } from './ui/Entrada.tsx';
@@ -34,6 +34,10 @@ export function App() {
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [pingMs, setPingMs] = useState<number | null>(null);
+  const [menuPingMs, setMenuPingMs] = useState<number | null>(null);
+  const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
+  const [loadingRooms, setLoadingRooms] = useState(false);
   const fullscreen = useFullscreen();
 
   const [viewport, setViewport] = useState(() => ({
@@ -63,8 +67,12 @@ export function App() {
     const el = sceneContainerRef.current;
     if (!el) return;
     const engine = new SceneEngine(el);
+    engine.setLocalPoseCallback((pose) => {
+      netRef.current?.sendBoatPose(pose);
+    });
     engineRef.current = engine;
     return () => {
+      engine.setLocalPoseCallback(null);
       engine.dispose();
       engineRef.current = null;
     };
@@ -131,6 +139,10 @@ export function App() {
       },
       onConnectionStatus(status) {
         setConnectionStatus(status);
+      },
+      onPingUpdate(rtt, clockOffsetMs) {
+        setPingMs(rtt);
+        engineRef.current?.setClockOffset(clockOffsetMs);
       }
     });
     netRef.current = client;
@@ -158,6 +170,26 @@ export function App() {
     saveSettings(next);
   }, []);
 
+  const refreshPublicRooms = useCallback(async () => {
+    const client = netRef.current;
+    if (!client) return;
+    setLoadingRooms(true);
+    const res = await client.fetchPublicRooms();
+    setPublicRooms(res.rooms);
+    setMenuPingMs(res.pingMs);
+    setLoadingRooms(false);
+  }, []);
+
+  const isInEntry = !roomState || !playerId;
+  useEffect(() => {
+    if (!isInEntry) return;
+    void refreshPublicRooms();
+    const timer = window.setInterval(() => {
+      void refreshPublicRooms();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [isInEntry, refreshPublicRooms]);
+
   const sendCurrentInput = useCallback((daggerDelta: -1 | 0 | 1 = 0) => {
     const keys = keysRef.current;
     let steer: -1 | 0 | 1 = touchSteerRef.current;
@@ -177,7 +209,9 @@ export function App() {
       else if (pull && !ease) sheet = 1;
     }
 
-    netRef.current?.sendInput({ steer, sheet, daggerDelta });
+    const inputPayload = { steer, sheet, daggerDelta };
+    engineRef.current?.setLocalInput(inputPayload);
+    netRef.current?.sendInput(inputPayload);
   }, []);
 
   // Keyboard bindings for rudder, sail trim & daggerboard during pre_start & racing.
@@ -303,6 +337,10 @@ export function App() {
           initialCode={readInitialInviteCode()}
           errorCode={error?.code ?? null}
           errorMessage={error?.message ?? null}
+          publicRooms={publicRooms}
+          pingMs={menuPingMs}
+          loadingRooms={loadingRooms}
+          onRefreshRooms={() => void refreshPublicRooms()}
           onCreateRoom={(nick) => {
             engineRef.current?.unlockAudio();
             netRef.current?.send({ type: 'create_room', nick });
@@ -348,6 +386,7 @@ export function App() {
           activeKeys={activeKeys}
           touchUi={touchUi}
           disconnected={connectionStatus !== 'connected'}
+          pingMs={pingMs}
           activeToast={activeToast}
           onTouchSteer={(val) => {
             touchSteerRef.current = val;

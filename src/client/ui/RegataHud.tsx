@@ -26,6 +26,7 @@ export interface RegataHudProps {
   activeKeys: ActiveKeyIndicators;
   touchUi: { steer: number; sheet: number };
   disconnected: boolean;
+  pingMs?: number | null;
   activeToast?: PenaltyReason | null;
   onTouchSteer: (value: -1 | 0 | 1) => void;
   onTouchSheet: (value: -1 | 0 | 1) => void;
@@ -74,6 +75,12 @@ function penaltyLabel(reason: PenaltyReason): string {
   return 'Colisão';
 }
 
+function pingTierClass(ms: number): 'is-good' | 'is-mid' | 'is-high' {
+  if (ms < 70) return 'is-good';
+  if (ms < 150) return 'is-mid';
+  return 'is-high';
+}
+
 export const RegataHud: React.FC<RegataHudProps> = ({
   roomState,
   myId,
@@ -84,6 +91,7 @@ export const RegataHud: React.FC<RegataHudProps> = ({
   activeKeys,
   touchUi,
   disconnected,
+  pingMs,
   activeToast,
   onTouchSteer,
   onTouchSheet,
@@ -142,6 +150,15 @@ export const RegataHud: React.FC<RegataHudProps> = ({
               ? `-${formatClock(roomState.countdownSeconds)}`
               : formatClock(roomState.raceTimeSeconds)}
           </span>
+          {typeof pingMs === 'number' && (
+            <>
+              <div className="sc-race-divider" />
+              <span className="sc-hud-ping tabular" title="Latência (ping)">
+                <span className={`ping-dot ${pingTierClass(pingMs)}`} />
+                {pingMs}ms
+              </span>
+            </>
+          )}
         </div>
 
         {(myBoat?.penaltySeconds ?? 0) > 0 && (

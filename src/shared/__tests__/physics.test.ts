@@ -47,6 +47,9 @@ describe('Optimist physics & right-of-way', () => {
     expect(first).toHaveLength(1);
     expect(first[0]?.offenderId).toBe('port');
     expect(first[0]?.addedSeconds).toBe(15);
+    // Boats pass through each other without physical displacement (reduces ping rubber-banding).
+    expect(stbd.x).toBe(0);
+    expect(port.x).toBe(1.2);
 
     // Re-colliding within 5s should not re-penalize.
     port.x = stbd.x + 1.0;

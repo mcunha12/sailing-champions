@@ -8,8 +8,10 @@ import {
   START_PROCEDURE_SECONDS,
   type BoatInput,
   type BoatSnapshot,
+  type ClientBoatPose,
   type LobbyPlayer,
   type PenaltyEvent,
+  type PublicRoomSummary,
   type RankingEntry,
   type RoomPhase,
   type RoomStateSnapshot
@@ -41,6 +43,9 @@ interface PlayerRecord {
   ghostUntilMs: number;
   input: BoatInput;
   pendingDaggerDelta: number;
+  hasClientAuthority: boolean;
+  prevCourseX: number;
+  prevCourseZ: number;
   physics: BoatPhysicsState;
   course: CourseState;
   penaltySeconds: number;
@@ -53,6 +58,8 @@ interface RoomRecord {
   hostId: string;
   raceIndex: number;
   windSeed: number;
+  createdAtMs: number;
+  raceStartEpochMs: number | null;
   elapsedSeconds: number;
   countdownSeconds: number;
   raceTimeSeconds: number;
@@ -136,6 +143,8 @@ export class RoomManager {
       hostId: playerId,
       raceIndex: 1,
       windSeed: randomInt(1, 10000),
+      createdAtMs: nowMs,
+      raceStartEpochMs: null,
       elapsedSeconds: 0,
       countdownSeconds: START_PROCEDURE_SECONDS,
       raceTimeSeconds: 0,
@@ -334,6 +343,42 @@ export class RoomManager {
       const subDt = dtSeconds / subSteps;
 
       for (const p of room.players) {
+      if (p.hasClientAuthority && !p.physics.ghost) {
+          // Client simulated its own boat locally (0ms input lag); use last course position for line crossing checks.
+          const prevX = p.prevCourseX;
+          const prevZ = p.prevCourseZ;
+          p.prevCourseX = p.physics.x;
+          p.prevCourseZ = p.physics.z;
+          if (!p.dnf) {
+            const courseRes = updateCourseProgress(
+              p.course,
+              prevX,
+              prevZ,
+              p.physics.x,
+              p.physics.z,
+              isRacing,
+              room.raceTimeSeconds
+            );
+            if (courseRes.ocsTriggered) {
+              p.penaltySeconds += PENALTY_SECONDS;
+              events.penalties.push({
+                roomCode: room.code,
+                event: {
+                  playerId: p.id,
+                  reason: 'ocs',
+                  addedSeconds: PENALTY_SECONDS,
+                  totalSeconds: p.penaltySeconds,
+                  timestampMs: nowMs
+                }
+              });
+            }
+            if (courseRes.markCompleted === 'finish' && room.finishCutoffRemainingSeconds === null) {
+              room.finishCutoffRemainingSeconds = FINISH_CUTOFF_SECONDS;
+            }
+          }
+          continue;
+        }
+
         const prevX = p.physics.x;
         const prevZ = p.physics.z;
         const stepInput: BoatInput = {
@@ -350,6 +395,8 @@ export class RoomManager {
           const subInput = s === 0 ? stepInput : { steer: stepInput.steer, sheet: stepInput.sheet, daggerDelta: 0 };
           stepBoatPhysics(p.physics, subInput, subDt, room.elapsedSeconds + s * subDt, room.windSeed, shadow);
         }
+        p.prevCourseX = p.physics.x;
+        p.prevCourseZ = p.physics.z;
 
         if (!p.dnf) {
           const courseRes = updateCourseProgress(
@@ -443,6 +490,53 @@ export class RoomManager {
     return Array.from(this.rooms.keys());
   }
 
+  listPublicRooms(nowMs = Date.now()): PublicRoomSummary[] {
+    const list: PublicRoomSummary[] = [];
+    for (const room of this.rooms.values()) {
+      const host = room.players.find((p) => p.id === room.hostId) ?? room.players[0];
+      if (!host) continue;
+      list.push({
+        code: room.code,
+        hostNick: host.nick,
+        playerCount: room.players.filter((p) => p.connected).length,
+        maxPlayers: MAX_PLAYERS,
+        phase: room.phase,
+        createdAtMs: room.createdAtMs,
+        updatedAtMs: nowMs
+      });
+    }
+    return list.sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }
+
+  applyClientPose(playerId: string, pose: ClientBoatPose): void {
+    const room = this.getRoomByPlayer(playerId);
+    if (!room || (room.phase !== 'pre_start' && room.phase !== 'racing')) return;
+    const player = room.players.find((p) => p.id === playerId);
+    if (!player || player.physics.ghost) return;
+
+    player.hasClientAuthority = true;
+    const ph = player.physics;
+    ph.x = pose.x;
+    ph.z = pose.z;
+    ph.vx = Math.max(-12, Math.min(12, pose.vx));
+    ph.vz = Math.max(-12, Math.min(12, pose.vz));
+    ph.heading = pose.heading;
+    ph.speed = Math.max(0, Math.min(12, pose.speed));
+    ph.heel = Math.max(-0.6, Math.min(0.6, pose.heel));
+    ph.pitch = Math.max(-0.5, Math.min(0.5, pose.pitch));
+    ph.rudder = Math.max(-0.65, Math.min(0.65, pose.rudder));
+    ph.sailAngle = pose.sailAngle;
+    ph.sailSheet = Math.max(0.08, Math.min(1.0, pose.sailSheet));
+    ph.daggerNotch = Math.max(0, Math.min(4, Math.round(pose.daggerNotch)));
+    ph.telltaleInner = pose.telltaleInner;
+    ph.telltaleOuter = pose.telltaleOuter;
+    ph.luffAmount = Math.max(0, Math.min(1, pose.luffAmount));
+    ph.sailEfficiency = Math.max(0, Math.min(1, pose.sailEfficiency));
+    ph.speedRatio = Math.max(0, Math.min(1.3, pose.speedRatio));
+    ph.legSpeedRatio = Math.max(0, Math.min(1.3, pose.legSpeedRatio));
+    ph.awa = pose.awa;
+  }
+
   private getRoomByPlayer(playerId: string): RoomRecord | null {
     const code = this.playerRoom.get(playerId);
     if (!code) return null;
@@ -461,6 +555,9 @@ export class RoomManager {
       ghostUntilMs: 0,
       input: { steer: 0, sheet: 0, daggerDelta: 0 },
       pendingDaggerDelta: 0,
+      hasClientAuthority: false,
+      prevCourseX: pos.x,
+      prevCourseZ: pos.z,
       physics: createBoatPhysics(id, pos.x, pos.z, -0.55),
       course: createInitialCourseState(),
       penaltySeconds: 0,
@@ -470,6 +567,8 @@ export class RoomManager {
 
   private startRace(room: RoomRecord): void {
     room.phase = 'pre_start';
+    room.raceStartEpochMs = Date.now();
+    room.elapsedSeconds = 0;
     room.countdownSeconds = START_PROCEDURE_SECONDS;
     room.raceTimeSeconds = 0;
     room.finishCutoffRemainingSeconds = null;
@@ -480,6 +579,9 @@ export class RoomManager {
       p.course = createInitialCourseState();
       p.penaltySeconds = 0;
       p.dnf = false;
+      p.hasClientAuthority = false;
+      p.prevCourseX = pos.x;
+      p.prevCourseZ = pos.z;
       p.pendingDaggerDelta = 0;
       p.input = { steer: 0, sheet: 0, daggerDelta: 0 };
     });
@@ -511,6 +613,8 @@ export class RoomManager {
       nick: p.nick,
       x: Number(p.physics.x.toFixed(2)),
       z: Number(p.physics.z.toFixed(2)),
+      vx: Number(p.physics.vx.toFixed(2)),
+      vz: Number(p.physics.vz.toFixed(2)),
       heading: Number(p.physics.heading.toFixed(4)),
       speed: Number(p.physics.speed.toFixed(2)),
       heel: Number(p.physics.heel.toFixed(3)),
@@ -568,6 +672,9 @@ export class RoomManager {
       raceTimeSeconds: Number(room.raceTimeSeconds.toFixed(1)),
       countdownSeconds: Number(room.countdownSeconds.toFixed(1)),
       finishCutoffRemainingSeconds: room.finishCutoffRemainingSeconds !== null ? Number(room.finishCutoffRemainingSeconds.toFixed(1)) : null,
+      serverNowMs: Date.now(),
+      raceStartEpochMs: room.raceStartEpochMs,
+      windSeed: room.windSeed,
       windDirRad: Number(wind.fromRad.toFixed(3)),
       windSpeedKts: Number(wind.speedKts.toFixed(1)),
       players,
