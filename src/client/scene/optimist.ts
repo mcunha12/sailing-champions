@@ -1,11 +1,17 @@
 import {
+  AbstractMesh,
+  AssetContainer,
   Color3,
+  InstantiatedEntries,
+  Material,
   Mesh,
   MeshBuilder,
+  Node as BabylonNode,
   PBRMaterial,
   Quaternion,
   Scene,
   StandardMaterial,
+  Texture,
   TransformNode,
   Vector3,
   VertexBuffer,
@@ -53,6 +59,117 @@ const SAIL_LEECH_TAPER = 0.16;
 const TT_SEGMENTS = 6;
 const TT_LENGTH = 0.28;
 const TT_HALF_W = 0.011;
+
+// Constantes exatas calibradas pelo relatório técnico de public/models/optimist.glb
+const GLB_OFFSET_Y = 0.14; // Alinha y_glb=0 (linha d'água) com DRAFT_M=0.14 de hullGroup
+const GLB_MAST_BASE_X = -0.0051;
+const GLB_MAST_BASE_Y_HULL = 0.1327 + GLB_OFFSET_Y; // 0.2727 m
+const GLB_MAST_BASE_Z = -0.8187;
+const GLB_MAST_RAW_HEIGHT = 2.09562; // maxY local do nó Mast no .glb
+const GLB_BOOM_Y = 0.63; // 21 cm acima da borda (0.42) e livre da extensão da cana (0.591)
+const GLB_DAGGER_Z = -0.030; // Centro exato da fenda da caixa de bolina
+
+interface AttachedGlbBoat {
+  entries: InstantiatedEntries;
+  wrapper: TransformNode;
+  rudderNode: TransformNode | null;
+  mastNode: TransformNode | null;
+  clonedMaterial: PBRMaterial | null;
+  meshes: Mesh[];
+}
+
+function findNodeByPrefix(
+  roots: readonly BabylonNode[],
+  prefix: string
+): TransformNode | null {
+  for (let i = 0; i < roots.length; i++) {
+    const r = roots[i];
+    if (!r) continue;
+    if (r instanceof TransformNode && (r.name === prefix || r.name.startsWith(`${prefix}_`))) return r;
+    const descendants = r.getDescendants(false);
+    for (let j = 0; j < descendants.length; j++) {
+      const d = descendants[j];
+      if (d instanceof TransformNode && (d.name === prefix || d.name.startsWith(`${prefix}_`))) return d;
+    }
+  }
+  return null;
+}
+
+function instantiateOptimistGlb(
+  scene: Scene,
+  container: AssetContainer,
+  parentHullGroup: TransformNode,
+  id: string,
+  targetMastTopY: number
+): AttachedGlbBoat {
+  const wrapper = new TransformNode(`opti_glb_${id}`, scene);
+  wrapper.parent = parentHullGroup;
+  wrapper.position.set(0, GLB_OFFSET_Y, 0);
+
+  const entries = container.instantiateModelsToScene((name) => `${name}_${id}`, false);
+
+  for (let i = 0; i < entries.rootNodes.length; i++) {
+    const rootNode = entries.rootNodes[i];
+    if (rootNode) {
+      rootNode.parent = wrapper;
+    }
+  }
+
+  const allMeshes: Mesh[] = [];
+  const rawMeshes: AbstractMesh[] = wrapper.getChildMeshes(false);
+  let sourcePbrMat: PBRMaterial | null = null;
+
+  for (let i = 0; i < rawMeshes.length; i++) {
+    const am = rawMeshes[i];
+    if (!am) continue;
+    if (!sourcePbrMat && am.material instanceof PBRMaterial) {
+      sourcePbrMat = am.material;
+    }
+    if (am instanceof Mesh && am.getTotalVertices() > 0) {
+      allMeshes.push(am);
+    }
+  }
+
+  let clonedMaterial: PBRMaterial | null = null;
+  if (sourcePbrMat) {
+    clonedMaterial = sourcePbrMat.clone(`optiGlbMat_${id}`);
+    clonedMaterial.backFaceCulling = false;
+    clonedMaterial.transparencyMode = PBRMaterial.PBRMATERIAL_OPAQUE;
+    clonedMaterial.alpha = 1.0;
+  }
+
+  for (let i = 0; i < allMeshes.length; i++) {
+    const m = allMeshes[i];
+    if (!m) continue;
+    if (clonedMaterial) {
+      m.material = clonedMaterial;
+    }
+    m.receiveShadows = true;
+    m.renderingGroupId = 0;
+    m.layerMask = 0x0fffffff;
+  }
+
+  const mastNode = findNodeByPrefix(entries.rootNodes, 'Mast');
+  if (mastNode) {
+    const desiredMastH = Math.max(1.8, targetMastTopY - GLB_MAST_BASE_Y_HULL);
+    mastNode.scaling.y = desiredMastH / GLB_MAST_RAW_HEIGHT;
+  }
+
+  const rudderNode = findNodeByPrefix(entries.rootNodes, 'Rudder');
+  if (rudderNode) {
+    rudderNode.rotationQuaternion = null;
+    rudderNode.rotation.set(0, 0, 0);
+  }
+
+  return {
+    entries,
+    wrapper,
+    rudderNode,
+    mastNode,
+    clonedMaterial,
+    meshes: allMeshes
+  };
+}
 
 function evalSailBase(zNorm: number, yNorm: number): { y: number; z: number } {
   const y = SAIL_FOOT_Y + yNorm * SAIL_LUFF_H + yNorm * zNorm * SAIL_PEAK_LIFT;
@@ -172,14 +289,17 @@ export class OptimistBoatMesh {
   readonly shadowMeshes: Mesh[] = [];
   private readonly hullGroup: TransformNode;
   private readonly boomPivot: TransformNode;
-  private readonly rudderPivot: TransformNode;
+  private readonly rudderPivot: TransformNode | null;
   private readonly birutaPivot: TransformNode;
   private readonly daggerBlade: Mesh;
   private readonly sailMesh: Mesh;
   private readonly sailBaseNorms: Array<{ zNorm: number; yNorm: number; by: number; bz: number }> = [];
   private readonly telltales: PinnedTelltaleRibbon[] = [];
-  private readonly hullMat: PBRMaterial;
+  private readonly hullMat: PBRMaterial | null;
   private readonly sailMat: PBRMaterial;
+  private glbBoat: AttachedGlbBoat | null = null;
+  private readonly ownedMaterials: Material[] = [];
+  private readonly ownedTextures: Texture[] = [];
 
   // 6-point spring-damper hydrostatic state for natural momentum & inertia on waves.
   private heaveY: number | null = null;
@@ -192,216 +312,260 @@ export class OptimistBoatMesh {
   private slamCooldown = 0;
   private pendingSlamImpact = 0;
 
-  constructor(scene: Scene, id: string, isHero: boolean, accentHex = '#1b4d6e') {
+  constructor(
+    scene: Scene,
+    id: string,
+    isHero: boolean,
+    accentHex = '#1b4d6e',
+    glbContainer: AssetContainer | null = null
+  ) {
     this.root = new TransformNode(`opti_root_${id}`, scene);
     this.hullGroup = new TransformNode(`opti_hull_${id}`, scene);
     this.hullGroup.parent = this.root;
-
-    this.hullMat = new PBRMaterial(`hullMat_${id}`, scene);
-    this.hullMat.albedoColor = Color3.FromHexString('#f5f7f9');
-    this.hullMat.roughness = 0.18;
-    this.hullMat.metallic = 0.03;
-    this.hullMat.backFaceCulling = false;
 
     const trimMat = new PBRMaterial(`trimMat_${id}`, scene);
     trimMat.albedoColor = Color3.FromHexString(isHero ? '#163f5c' : accentHex);
     trimMat.roughness = 0.34;
     trimMat.metallic = 0.08;
+    this.ownedMaterials.push(trimMat);
 
     const teakTex = createTeakWoodTexture(scene, id);
-    const teakMat = new PBRMaterial(`teakMat_${id}`, scene);
-    teakMat.albedoTexture = teakTex;
-    teakMat.roughness = 0.56;
-    teakMat.metallic = 0.02;
+    this.ownedTextures.push(teakTex);
 
     const woodMat = new PBRMaterial(`woodMat_${id}`, scene);
     woodMat.albedoTexture = teakTex;
     woodMat.albedoColor = Color3.FromHexString('#e4bd87');
     woodMat.roughness = 0.40;
     woodMat.metallic = 0.02;
+    this.ownedMaterials.push(woodMat);
 
     const metalMat = new PBRMaterial(`metalMat_${id}`, scene);
     metalMat.albedoColor = Color3.FromHexString('#cbd5dd');
     metalMat.roughness = 0.22;
     metalMat.metallic = 0.85;
+    this.ownedMaterials.push(metalMat);
 
     const darkRigMat = new PBRMaterial(`darkRigMat_${id}`, scene);
     darkRigMat.albedoColor = Color3.FromHexString('#1e262c');
     darkRigMat.roughness = 0.65;
     darkRigMat.metallic = 0.1;
+    this.ownedMaterials.push(darkRigMat);
 
-    const bagMat = new PBRMaterial(`bagMat_${id}`, scene);
-    bagMat.albedoColor = Color3.FromHexString('#d65322');
-    bagMat.roughness = 0.42;
-    bagMat.metallic = 0.02;
-
-    const deckMat = new PBRMaterial(`deckMat_${id}`, scene);
-    deckMat.albedoTexture = createNonSlipDeckTexture(scene, id);
-    deckMat.roughness = 0.72;
-    deckMat.metallic = 0.02;
-
-    // 1. Realistic flared, rockered Optimist pram hull shell (double-sided white fiberglass gelcoat).
-    const hullShell = createFlaredOptimistHull(scene, `hullShell_${id}`, this.hullMat);
-    hullShell.receiveShadows = true;
-    hullShell.parent = this.hullGroup;
-    this.shadowMeshes.push(hullShell);
-
-    // Non-slip beige cockpit sole + slatted teak floorboards + black webbing hiking straps (GybeForce detail!).
-    const cockpitSole = MeshBuilder.CreateBox(`sole_${id}`, { width: 0.78, height: 0.02, depth: 1.92 }, scene);
-    cockpitSole.position.set(0, 0.095, 0.04);
-    cockpitSole.material = deckMat;
-    cockpitSole.receiveShadows = true;
-    cockpitSole.parent = this.hullGroup;
-
-    for (let s = -2; s <= 2; s++) {
-      const slat = MeshBuilder.CreateBox(`slat_${id}_${s}`, { width: 0.10, height: 0.022, depth: 1.66 }, scene);
-      slat.position.set(s * 0.145, 0.115, 0.06);
-      slat.material = teakMat;
-      slat.receiveShadows = true;
-      slat.parent = this.hullGroup;
-    }
-
-    // Black webbing hiking straps (alças de escora) anchored fore-aft inside cockpit.
-    for (const sideX of [-0.21, 0.21]) {
-      const strap = MeshBuilder.CreateBox(`strap_${id}_${sideX}`, { width: 0.055, height: 0.014, depth: 0.92 }, scene);
-      strap.position.set(sideX, 0.175, 0.50);
-      strap.material = darkRigMat;
-      strap.parent = this.hullGroup;
-    }
-
-    // Center mainsheet ratchet block (moitão) + braided mainsheet line up to the boom.
-    const deckBlock = MeshBuilder.CreateCylinder(`deckBlock_${id}`, { diameter: 0.07, height: 0.06, tessellation: 10 }, scene);
-    deckBlock.position.set(0, 0.16, 0.34);
-    deckBlock.material = darkRigMat;
-    deckBlock.parent = this.hullGroup;
-
-    // Gunwale trim following the flared hull perimeter.
-    const railL = MeshBuilder.CreateBox(`railL_${id}`, { width: 0.08, height: 0.055, depth: 2.34 }, scene);
-    railL.position.set(-0.54, 0.545, 0);
-    railL.rotation.y = 0.035;
-    railL.material = trimMat;
-    railL.parent = this.hullGroup;
-
-    const railR = MeshBuilder.CreateBox(`railR_${id}`, { width: 0.08, height: 0.055, depth: 2.34 }, scene);
-    railR.position.set(0.54, 0.545, 0);
-    railR.rotation.y = -0.035;
-    railR.material = trimMat;
-    railR.parent = this.hullGroup;
-
-    const railBow = MeshBuilder.CreateBox(`railBow_${id}`, { width: 0.88, height: 0.06, depth: 0.09 }, scene);
-    railBow.position.set(0, 0.56, -1.16);
-    railBow.material = trimMat;
-    railBow.parent = this.hullGroup;
-
-    const railStern = MeshBuilder.CreateBox(`railStern_${id}`, { width: 1.06, height: 0.06, depth: 0.08 }, scene);
-    railStern.position.set(0, 0.545, 1.16);
-    railStern.material = trimMat;
-    railStern.parent = this.hullGroup;
-
-    // Invisible depth-only cockpit water-mask (Group 1) so transparent ocean (Group 2) NEVER leaks inside the hull!
     const waterMaskMat = new StandardMaterial(`waterMaskMat_${id}`, scene);
     waterMaskMat.disableColorWrite = true;
     waterMaskMat.disableLighting = true;
     waterMaskMat.backFaceCulling = false;
-    const waterMask = MeshBuilder.CreateBox(`waterMask_${id}`, { width: 0.94, height: 0.04, depth: 2.20 }, scene);
-    waterMask.position.set(0, 0.50, 0);
-    waterMask.material = waterMaskMat;
-    waterMask.renderingGroupId = 1;
-    waterMask.parent = this.hullGroup;
+    this.ownedMaterials.push(waterMaskMat);
 
-    // Midship thwart bench + side knee braces.
-    const thwart = MeshBuilder.CreateBox(`thwart_${id}`, { width: 1.08, height: 0.045, depth: 0.25 }, scene);
-    thwart.position.set(0, 0.39, 0.08);
-    thwart.material = this.hullMat;
-    thwart.parent = this.hullGroup;
+    const boomY = glbContainer ? GLB_BOOM_Y : 0.72;
+    const mastX = glbContainer ? GLB_MAST_BASE_X : 0;
+    const mastZ = glbContainer ? GLB_MAST_BASE_Z : -0.68;
+    const mastTopY = boomY + SAIL_LUFF_H + 0.14; // 2.79m (GLB) / 2.88m (procedural)
 
-    // 3 Optimist buoyancy airbags (port, starboard, bow) with dark retaining straps.
-    const bagLeft = MeshBuilder.CreateCylinder(`bagL_${id}`, { diameter: 0.22, height: 0.88, tessellation: 14 }, scene);
-    bagLeft.rotation.x = Math.PI / 2;
-    bagLeft.position.set(-0.37, 0.29, 0.36);
-    bagLeft.material = bagMat;
-    bagLeft.parent = this.hullGroup;
+    if (glbContainer) {
+      this.hullMat = null;
+      this.rudderPivot = null;
+      this.glbBoat = instantiateOptimistGlb(scene, glbContainer, this.hullGroup, id, mastTopY);
+      this.shadowMeshes.push(...this.glbBoat.meshes);
 
-    const bagRight = MeshBuilder.CreateCylinder(`bagR_${id}`, { diameter: 0.22, height: 0.88, tessellation: 14 }, scene);
-    bagRight.rotation.x = Math.PI / 2;
-    bagRight.position.set(0.37, 0.29, 0.36);
-    bagRight.material = bagMat;
-    bagRight.parent = this.hullGroup;
+      // Depth-only cockpit water-mask (Group 1) calibrated inside the .glb cockpit walls.
+      const waterMask = MeshBuilder.CreateBox(`waterMask_${id}`, { width: 0.84, height: 0.04, depth: 1.84 }, scene);
+      waterMask.position.set(0, 0.35, 0.14);
+      waterMask.material = waterMaskMat;
+      waterMask.renderingGroupId = 1;
+      waterMask.parent = this.hullGroup;
 
-    const bagBow = MeshBuilder.CreateCylinder(`bagBow_${id}`, { diameter: 0.20, height: 0.66, tessellation: 12 }, scene);
-    bagBow.rotation.z = Math.PI / 2;
-    bagBow.position.set(0, 0.28, -0.92);
-    bagBow.material = bagMat;
-    bagBow.parent = this.hullGroup;
+      // Procedural daggerboard fitted to the .glb daggerboard trunk slot (Z = -0.030).
+      this.daggerBlade = MeshBuilder.CreateBox(`dagger_${id}`, { width: 0.026, height: 0.84, depth: 0.32 }, scene);
+      this.daggerBlade.position.set(0, 0.43, GLB_DAGGER_Z);
+      this.daggerBlade.material = woodMat;
+      this.daggerBlade.renderingGroupId = 0;
+      this.daggerBlade.layerMask = 0x0fffffff;
+      this.daggerBlade.parent = this.hullGroup;
 
-    // Central daggerboard trunk (caixa de bolina) + rubber slot + animated wooden daggerboard with top handle!
-    const trunk = MeshBuilder.CreateBox(`trunk_${id}`, { width: 0.13, height: 0.36, depth: 0.50 }, scene);
-    trunk.position.set(0, 0.28, -0.04);
-    trunk.material = this.hullMat;
-    trunk.parent = this.hullGroup;
+      const daggerHandle = MeshBuilder.CreateBox(`daggerHandle_${id}`, { width: 0.044, height: 0.036, depth: 0.37 }, scene);
+      daggerHandle.position.set(0, 0.42, 0);
+      daggerHandle.material = trimMat;
+      daggerHandle.renderingGroupId = 0;
+      daggerHandle.layerMask = 0x0fffffff;
+      daggerHandle.parent = this.daggerBlade;
+    } else {
+      const hullMat = new PBRMaterial(`hullMat_${id}`, scene);
+      hullMat.albedoColor = Color3.FromHexString('#f5f7f9');
+      hullMat.roughness = 0.18;
+      hullMat.metallic = 0.03;
+      hullMat.backFaceCulling = false;
+      this.hullMat = hullMat;
+      this.ownedMaterials.push(hullMat);
 
-    const slotLip = MeshBuilder.CreateBox(`slotLip_${id}`, { width: 0.09, height: 0.015, depth: 0.42 }, scene);
-    slotLip.position.set(0, 0.465, -0.04);
-    slotLip.material = darkRigMat;
-    slotLip.parent = this.hullGroup;
+      const teakMat = new PBRMaterial(`teakMat_${id}`, scene);
+      teakMat.albedoTexture = teakTex;
+      teakMat.roughness = 0.56;
+      teakMat.metallic = 0.02;
+      this.ownedMaterials.push(teakMat);
 
-    this.daggerBlade = MeshBuilder.CreateBox(`dagger_${id}`, { width: 0.036, height: 0.98, depth: 0.34 }, scene);
-    this.daggerBlade.position.set(0, 0.28, -0.04);
-    this.daggerBlade.material = woodMat;
-    this.daggerBlade.parent = this.hullGroup;
+      const bagMat = new PBRMaterial(`bagMat_${id}`, scene);
+      bagMat.albedoColor = Color3.FromHexString('#d65322');
+      bagMat.roughness = 0.42;
+      bagMat.metallic = 0.02;
+      this.ownedMaterials.push(bagMat);
 
-    const daggerHandle = MeshBuilder.CreateBox(`daggerHandle_${id}`, { width: 0.052, height: 0.04, depth: 0.39 }, scene);
-    daggerHandle.position.set(0, 0.49, 0);
-    daggerHandle.material = darkRigMat;
-    daggerHandle.parent = this.daggerBlade;
+      const deckTex = createNonSlipDeckTexture(scene, id);
+      this.ownedTextures.push(deckTex);
+      const deckMat = new PBRMaterial(`deckMat_${id}`, scene);
+      deckMat.albedoTexture = deckTex;
+      deckMat.roughness = 0.72;
+      deckMat.metallic = 0.02;
+      this.ownedMaterials.push(deckMat);
 
-    // Sculpted transom rudder + tiller + hiking extension stick.
-    this.rudderPivot = new TransformNode(`rudderPivot_${id}`, scene);
-    this.rudderPivot.position.set(0, 0.50, 1.18);
-    this.rudderPivot.parent = this.hullGroup;
+      // 1. Realistic flared, rockered Optimist pram hull shell (double-sided white fiberglass gelcoat).
+      const hullShell = createFlaredOptimistHull(scene, `hullShell_${id}`, hullMat);
+      hullShell.receiveShadows = true;
+      hullShell.parent = this.hullGroup;
+      this.shadowMeshes.push(hullShell);
 
-    const rudderBlade = MeshBuilder.CreateBox(`rudderBlade_${id}`, { width: 0.032, height: 0.82, depth: 0.27 }, scene);
-    rudderBlade.position.set(0, -0.35, 0.13);
-    rudderBlade.material = woodMat;
-    rudderBlade.parent = this.rudderPivot;
+      const cockpitSole = MeshBuilder.CreateBox(`sole_${id}`, { width: 0.78, height: 0.02, depth: 1.92 }, scene);
+      cockpitSole.position.set(0, 0.095, 0.04);
+      cockpitSole.material = deckMat;
+      cockpitSole.receiveShadows = true;
+      cockpitSole.parent = this.hullGroup;
 
-    const tiller = MeshBuilder.CreateCylinder(`tiller_${id}`, { diameterTop: 0.030, diameterBottom: 0.038, height: 0.88, tessellation: 8 }, scene);
-    tiller.rotation.x = Math.PI / 2;
-    tiller.position.set(0, 0.09, -0.38);
-    tiller.material = metalMat;
-    tiller.parent = this.rudderPivot;
+      for (let s = -2; s <= 2; s++) {
+        const slat = MeshBuilder.CreateBox(`slat_${id}_${s}`, { width: 0.10, height: 0.022, depth: 1.66 }, scene);
+        slat.position.set(s * 0.145, 0.115, 0.06);
+        slat.material = teakMat;
+        slat.receiveShadows = true;
+        slat.parent = this.hullGroup;
+      }
 
-    const extension = MeshBuilder.CreateCylinder(`tillerExt_${id}`, { diameter: 0.018, height: 0.62, tessellation: 8 }, scene);
-    extension.rotation.x = Math.PI / 2;
-    extension.rotation.z = 0.28;
-    extension.position.set(-0.14, 0.12, -0.78);
-    extension.material = darkRigMat;
-    extension.parent = this.rudderPivot;
+      for (const sideX of [-0.21, 0.21]) {
+        const strap = MeshBuilder.CreateBox(`strap_${id}_${sideX}`, { width: 0.055, height: 0.014, depth: 0.92 }, scene);
+        strap.position.set(sideX, 0.175, 0.50);
+        strap.material = darkRigMat;
+        strap.parent = this.hullGroup;
+      }
 
-    // 2. Rigging: Mast (0, 0.14..2.92, -0.68) + Masthead Biruta + Boom + Mathematically Attached Sprit Pole!
-    const mastZ = -0.68;
-    const boomY = 0.72;
-    const mastTopY = boomY + SAIL_LUFF_H + 0.14; // 2.88m
-    const mastH = mastTopY - 0.12;
-    const mast = MeshBuilder.CreateCylinder(`mast_${id}`, { diameterTop: 0.044, diameterBottom: 0.060, height: mastH, tessellation: 12 }, scene);
-    mast.position.set(0, 0.12 + mastH / 2, mastZ);
-    mast.material = metalMat;
-    mast.parent = this.hullGroup;
+      const deckBlock = MeshBuilder.CreateCylinder(`deckBlock_${id}`, { diameter: 0.07, height: 0.06, tessellation: 10 }, scene);
+      deckBlock.position.set(0, 0.16, 0.34);
+      deckBlock.material = darkRigMat;
+      deckBlock.parent = this.hullGroup;
+
+      const railL = MeshBuilder.CreateBox(`railL_${id}`, { width: 0.08, height: 0.055, depth: 2.34 }, scene);
+      railL.position.set(-0.54, 0.545, 0);
+      railL.rotation.y = 0.035;
+      railL.material = trimMat;
+      railL.parent = this.hullGroup;
+
+      const railR = MeshBuilder.CreateBox(`railR_${id}`, { width: 0.08, height: 0.055, depth: 2.34 }, scene);
+      railR.position.set(0.54, 0.545, 0);
+      railR.rotation.y = -0.035;
+      railR.material = trimMat;
+      railR.parent = this.hullGroup;
+
+      const railBow = MeshBuilder.CreateBox(`railBow_${id}`, { width: 0.88, height: 0.06, depth: 0.09 }, scene);
+      railBow.position.set(0, 0.56, -1.16);
+      railBow.material = trimMat;
+      railBow.parent = this.hullGroup;
+
+      const railStern = MeshBuilder.CreateBox(`railStern_${id}`, { width: 1.06, height: 0.06, depth: 0.08 }, scene);
+      railStern.position.set(0, 0.545, 1.16);
+      railStern.material = trimMat;
+      railStern.parent = this.hullGroup;
+
+      const waterMask = MeshBuilder.CreateBox(`waterMask_${id}`, { width: 0.94, height: 0.04, depth: 2.20 }, scene);
+      waterMask.position.set(0, 0.50, 0);
+      waterMask.material = waterMaskMat;
+      waterMask.renderingGroupId = 1;
+      waterMask.parent = this.hullGroup;
+
+      const thwart = MeshBuilder.CreateBox(`thwart_${id}`, { width: 1.08, height: 0.045, depth: 0.25 }, scene);
+      thwart.position.set(0, 0.39, 0.08);
+      thwart.material = hullMat;
+      thwart.parent = this.hullGroup;
+
+      const bagLeft = MeshBuilder.CreateCylinder(`bagL_${id}`, { diameter: 0.22, height: 0.88, tessellation: 14 }, scene);
+      bagLeft.rotation.x = Math.PI / 2;
+      bagLeft.position.set(-0.37, 0.29, 0.36);
+      bagLeft.material = bagMat;
+      bagLeft.parent = this.hullGroup;
+
+      const bagRight = MeshBuilder.CreateCylinder(`bagR_${id}`, { diameter: 0.22, height: 0.88, tessellation: 14 }, scene);
+      bagRight.rotation.x = Math.PI / 2;
+      bagRight.position.set(0.37, 0.29, 0.36);
+      bagRight.material = bagMat;
+      bagRight.parent = this.hullGroup;
+
+      const bagBow = MeshBuilder.CreateCylinder(`bagBow_${id}`, { diameter: 0.20, height: 0.66, tessellation: 12 }, scene);
+      bagBow.rotation.z = Math.PI / 2;
+      bagBow.position.set(0, 0.28, -0.92);
+      bagBow.material = bagMat;
+      bagBow.parent = this.hullGroup;
+
+      const trunk = MeshBuilder.CreateBox(`trunk_${id}`, { width: 0.13, height: 0.36, depth: 0.50 }, scene);
+      trunk.position.set(0, 0.28, -0.04);
+      trunk.material = hullMat;
+      trunk.parent = this.hullGroup;
+
+      const slotLip = MeshBuilder.CreateBox(`slotLip_${id}`, { width: 0.09, height: 0.015, depth: 0.42 }, scene);
+      slotLip.position.set(0, 0.465, -0.04);
+      slotLip.material = darkRigMat;
+      slotLip.parent = this.hullGroup;
+
+      this.daggerBlade = MeshBuilder.CreateBox(`dagger_${id}`, { width: 0.036, height: 0.98, depth: 0.34 }, scene);
+      this.daggerBlade.position.set(0, 0.28, -0.04);
+      this.daggerBlade.material = woodMat;
+      this.daggerBlade.parent = this.hullGroup;
+
+      const daggerHandle = MeshBuilder.CreateBox(`daggerHandle_${id}`, { width: 0.052, height: 0.04, depth: 0.39 }, scene);
+      daggerHandle.position.set(0, 0.49, 0);
+      daggerHandle.material = darkRigMat;
+      daggerHandle.parent = this.daggerBlade;
+
+      this.rudderPivot = new TransformNode(`rudderPivot_${id}`, scene);
+      this.rudderPivot.position.set(0, 0.50, 1.18);
+      this.rudderPivot.parent = this.hullGroup;
+
+      const rudderBlade = MeshBuilder.CreateBox(`rudderBlade_${id}`, { width: 0.032, height: 0.82, depth: 0.27 }, scene);
+      rudderBlade.position.set(0, -0.35, 0.13);
+      rudderBlade.material = woodMat;
+      rudderBlade.parent = this.rudderPivot;
+
+      const tiller = MeshBuilder.CreateCylinder(`tiller_${id}`, { diameterTop: 0.030, diameterBottom: 0.038, height: 0.88, tessellation: 8 }, scene);
+      tiller.rotation.x = Math.PI / 2;
+      tiller.position.set(0, 0.09, -0.38);
+      tiller.material = metalMat;
+      tiller.parent = this.rudderPivot;
+
+      const extension = MeshBuilder.CreateCylinder(`tillerExt_${id}`, { diameter: 0.018, height: 0.62, tessellation: 8 }, scene);
+      extension.rotation.x = Math.PI / 2;
+      extension.rotation.z = 0.28;
+      extension.position.set(-0.14, 0.12, -0.78);
+      extension.material = darkRigMat;
+      extension.parent = this.rudderPivot;
+
+      const mastH = mastTopY - 0.12;
+      const mast = MeshBuilder.CreateCylinder(`mast_${id}`, { diameterTop: 0.044, diameterBottom: 0.060, height: mastH, tessellation: 12 }, scene);
+      mast.position.set(0, 0.12 + mastH / 2, mastZ);
+      mast.material = metalMat;
+      mast.parent = this.hullGroup;
+      this.shadowMeshes.push(mast);
+    }
 
     // Masthead biruta (Windex wind vane) mounted directly on mast top.
     const birutaPin = MeshBuilder.CreateCylinder(`birutaPin_${id}`, { diameter: 0.014, height: 0.22, tessellation: 8 }, scene);
-    birutaPin.position.set(0, mastTopY + 0.11, mastZ);
+    birutaPin.position.set(mastX, mastTopY + 0.11, mastZ);
     birutaPin.material = metalMat;
     birutaPin.parent = this.hullGroup;
 
     this.birutaPivot = new TransformNode(`birutaPivot_${id}`, scene);
-    this.birutaPivot.position.set(0, mastTopY + 0.22, mastZ);
+    this.birutaPivot.position.set(mastX, mastTopY + 0.22, mastZ);
     this.birutaPivot.parent = this.hullGroup;
 
     const birutaMat = new StandardMaterial(`birutaMat_${id}`, scene);
-    birutaMat.diffuseColor = Color3.FromHexString('#e6391e');
-    birutaMat.emissiveColor = Color3.FromHexString('#8a1c0c');
+    birutaMat.diffuseColor = Color3.FromHexString(isHero ? '#e6391e' : accentHex);
+    birutaMat.emissiveColor = Color3.FromHexString(isHero ? '#8a1c0c' : accentHex).scale(0.55);
     birutaMat.backFaceCulling = false;
+    this.ownedMaterials.push(birutaMat);
 
     const birutaShaft = MeshBuilder.CreateCylinder(`birutaShaft_${id}`, { diameter: 0.012, height: 0.44, tessellation: 8 }, scene);
     birutaShaft.rotation.x = Math.PI / 2;
@@ -422,7 +586,7 @@ export class OptimistBoatMesh {
 
     // Boom pivot at exact gooseneck on mast.
     this.boomPivot = new TransformNode(`boomPivot_${id}`, scene);
-    this.boomPivot.position.set(0, boomY, mastZ);
+    this.boomPivot.position.set(mastX, boomY, mastZ);
     this.boomPivot.parent = this.hullGroup;
 
     const boomLen = SAIL_LUFF_Z + SAIL_WIDTH + 0.06;
@@ -432,12 +596,12 @@ export class OptimistBoatMesh {
     boom.material = metalMat;
     boom.parent = this.boomPivot;
 
-    // Boom pulley blocks + black webbing straps (GybeForce hardware detail).
+    // Boom pulley blocks + accent straps (differentiates rivals without tinting the .glb hull).
     for (const bz of [0.85, 1.38]) {
       const band = MeshBuilder.CreateCylinder(`boomBand_${id}_${bz}`, { diameter: 0.052, height: 0.045, tessellation: 10 }, scene);
       band.rotation.x = Math.PI / 2;
       band.position.set(0, 0, bz);
-      band.material = darkRigMat;
+      band.material = glbContainer ? trimMat : darkRigMat;
       band.parent = this.boomPivot;
 
       const pulley = MeshBuilder.CreateCylinder(`boomPulley_${id}_${bz}`, { diameter: 0.045, height: 0.022, tessellation: 10 }, scene);
@@ -490,17 +654,22 @@ export class OptimistBoatMesh {
     this.sailMesh.createNormals(true);
 
     const sailNum = isHero ? 'BRA 412' : `BRA ${300 + (id.charCodeAt(0) % 90)}`;
+    const sailTex = createDacronSailTexture(scene, sailNum);
+    this.ownedTextures.push(sailTex);
     this.sailMat = new PBRMaterial(`sailMat_${id}`, scene);
-    this.sailMat.albedoTexture = createDacronSailTexture(scene, sailNum);
+    this.sailMat.albedoTexture = sailTex;
     this.sailMat.roughness = 0.50;
     this.sailMat.metallic = 0.0;
     this.sailMat.backFaceCulling = false;
     this.sailMat.transparencyMode = PBRMaterial.PBRMATERIAL_OPAQUE;
     this.sailMat.alpha = 1.0;
+    this.ownedMaterials.push(this.sailMat);
     this.sailMesh.material = this.sailMat;
     this.sailMesh.receiveShadows = true;
+    this.sailMesh.renderingGroupId = 0;
+    this.sailMesh.layerMask = 0x0fffffff;
     this.sailMesh.parent = this.boomPivot;
-    this.shadowMeshes.push(this.sailMesh, mast, boom);
+    this.shadowMeshes.push(this.sailMesh, boom);
 
     // 4. True pinned flexible 6-segment telltale ribbons (fitinhas) glued to the sail at vertex 0!
     const redMat = new StandardMaterial(`ttRed_${id}`, scene);
@@ -508,12 +677,14 @@ export class OptimistBoatMesh {
     redMat.diffuseColor = Color3.FromHexString('#e03422');
     redMat.disableLighting = true;
     redMat.backFaceCulling = false;
+    this.ownedMaterials.push(redMat);
 
     const greenMat = new StandardMaterial(`ttGreen_${id}`, scene);
     greenMat.emissiveColor = Color3.FromHexString('#179e59');
     greenMat.diffuseColor = Color3.FromHexString('#179e59');
     greenMat.disableLighting = true;
     greenMat.backFaceCulling = false;
+    this.ownedMaterials.push(greenMat);
 
     const yNorms = [0.28, 0.52, 0.76];
     const zNormPin = 0.22;
@@ -627,11 +798,17 @@ export class OptimistBoatMesh {
       }
     }
 
-    this.rudderPivot.rotation.y = -state.rudder * 0.9;
+    if (this.glbBoat?.rudderNode) {
+      this.glbBoat.rudderNode.rotation.y = -state.rudder * 0.9;
+    } else if (this.rudderPivot) {
+      this.rudderPivot.rotation.y = -state.rudder * 0.9;
+    }
 
     // 5-notch daggerboard vertical travel (0 = raised high out of trunk, 4 = lowered deep).
     const daggerDepth = state.daggerNotch / 4;
-    this.daggerBlade.position.y = 0.72 - daggerDepth * 0.54;
+    this.daggerBlade.position.y = this.glbBoat
+      ? 0.43 - daggerDepth * 0.48
+      : 0.72 - daggerDepth * 0.54;
 
     // Boom & sail swing to leeward matching heel direction.
     this.boomPivot.rotation.y = state.sailAngle;
@@ -739,13 +916,41 @@ export class OptimistBoatMesh {
       tt.mesh.updateVerticesData(VertexBuffer.PositionKind, ribbonPos);
     }
 
-    this.hullMat.transparencyMode = state.ghost ? PBRMaterial.PBRMATERIAL_ALPHABLEND : PBRMaterial.PBRMATERIAL_OPAQUE;
-    this.hullMat.alpha = state.ghost ? 0.46 : 1.0;
+    if (this.glbBoat?.clonedMaterial) {
+      const mat = this.glbBoat.clonedMaterial;
+      if (state.ghost) {
+        if (mat.transparencyMode !== PBRMaterial.PBRMATERIAL_ALPHABLEND) {
+          mat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
+          mat.alpha = 0.46;
+        }
+      } else if (mat.transparencyMode !== PBRMaterial.PBRMATERIAL_OPAQUE) {
+        mat.transparencyMode = PBRMaterial.PBRMATERIAL_OPAQUE;
+        mat.alpha = 1.0;
+      }
+    } else if (this.hullMat) {
+      this.hullMat.transparencyMode = state.ghost ? PBRMaterial.PBRMATERIAL_ALPHABLEND : PBRMaterial.PBRMATERIAL_OPAQUE;
+      this.hullMat.alpha = state.ghost ? 0.46 : 1.0;
+    }
     this.sailMat.transparencyMode = state.ghost ? PBRMaterial.PBRMATERIAL_ALPHABLEND : PBRMaterial.PBRMATERIAL_OPAQUE;
     this.sailMat.alpha = state.ghost ? 0.42 : 1.0;
   }
 
   dispose(): void {
-    this.root.dispose(false, true);
+    if (this.glbBoat) {
+      // Descarta apenas o material clonado SEM descartar as texturas compartilhadas do AssetContainer!
+      this.glbBoat.clonedMaterial?.dispose(false, false);
+      this.glbBoat.entries.dispose();
+      this.glbBoat.wrapper.dispose(false, false);
+      this.glbBoat = null;
+    }
+    for (let i = 0; i < this.ownedMaterials.length; i++) {
+      this.ownedMaterials[i]?.dispose(false, false);
+    }
+    this.ownedMaterials.length = 0;
+    for (let i = 0; i < this.ownedTextures.length; i++) {
+      this.ownedTextures[i]?.dispose();
+    }
+    this.ownedTextures.length = 0;
+    this.root.dispose(false, false);
   }
 }

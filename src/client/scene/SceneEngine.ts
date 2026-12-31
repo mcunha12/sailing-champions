@@ -1,5 +1,6 @@
 import {
   AbstractEngine,
+  AssetContainer,
   DefaultRenderingPipeline,
   Engine,
   FreeCamera,
@@ -20,6 +21,7 @@ import {
 import { sampleWind } from '../../shared/wind.ts';
 import { createOceanEnvironment, type OceanEnvironment } from './ocean.ts';
 import { OptimistBoatMesh, type OptimistVisualState } from './optimist.ts';
+import { loadOptimistAssetContainer } from './optimistAsset.ts';
 import { CourseMarkers } from './buoys.ts';
 import { WindAndSprayEffects } from './windEffects.ts';
 import { WindSockIndicator } from './windsock.ts';
@@ -54,6 +56,7 @@ export class SceneEngine {
   private windSock: WindSockIndicator | null = null;
   private wakeTrail: WakeTrailSystem | null = null;
   private cameraController: BoatCameraController | null = null;
+  private optimistGlbContainer: AssetContainer | null = null;
   private idleBoat: OptimistBoatMesh | null = null;
   private shadowGenerator: ShadowGenerator | null = null;
   private pipeline: DefaultRenderingPipeline | null = null;
@@ -142,7 +145,13 @@ export class SceneEngine {
     this.wakeTrail = new WakeTrailSystem(scene, this.settings.graphicsQuality);
     this.ocean.setWakeTexture(this.wakeTrail.getTexture());
     this.cameraController = new BoatCameraController(this.canvas);
-    this.idleBoat = new OptimistBoatMesh(scene, 'idle', true);
+    this.optimistGlbContainer = await loadOptimistAssetContainer(scene);
+    if (this.disposed) {
+      this.optimistGlbContainer?.dispose();
+      this.optimistGlbContainer = null;
+      return;
+    }
+    this.idleBoat = new OptimistBoatMesh(scene, 'idle', true, '#1b4d6e', this.optimistGlbContainer);
 
     // Real PCF soft shadow map from sunlight onto Optimist cockpit, floorboards & hull (NotSlopexe Ep. 4/8).
     const sg = new ShadowGenerator(1024, this.ocean.sunLight);
@@ -310,7 +319,7 @@ export class SceneEngine {
       } else {
         const isHero = b.id === playerId;
         const accent = RIVAL_ACCENTS[idx % RIVAL_ACCENTS.length] ?? '#2c6e8f';
-        const mesh = new OptimistBoatMesh(this.scene!, b.id, isHero, accent);
+        const mesh = new OptimistBoatMesh(this.scene!, b.id, isHero, accent, this.optimistGlbContainer);
         if (this.shadowGenerator) {
           for (const m of mesh.shadowMeshes) {
             this.shadowGenerator.addShadowCaster(m, true);
@@ -628,6 +637,8 @@ export class SceneEngine {
       entry.mesh.dispose();
     }
     this.boats.clear();
+    this.optimistGlbContainer?.dispose();
+    this.optimistGlbContainer = null;
     this.scene?.dispose();
     this.engine?.dispose();
     this.canvas.remove();

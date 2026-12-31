@@ -15,7 +15,8 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
-  '.json': 'application/json'
+  '.json': 'application/json',
+  '.glb': 'model/gltf-binary'
 };
 
 const manager = new RoomManager();
