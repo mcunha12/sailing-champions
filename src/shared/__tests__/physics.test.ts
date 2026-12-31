@@ -31,9 +31,25 @@ describe('Optimist physics & right-of-way', () => {
       stepBoatPhysics(dnLowered, { steer: 0, sheet: 0, daggerDelta: 0 }, 1 / 30, i / 30);
     }
     expect(dnRaised.speed).toBeGreaterThan(dnLowered.speed);
-    expect(upDown.legSpeedRatio).toBeGreaterThan(0.75);
+    expect(upDown.legSpeedRatio).toBeGreaterThan(0.7);
     expect(upDown.legSpeedRatio).toBeLessThanOrEqual(1.25);
     expect(Math.abs(upDown.heel)).toBeLessThanOrEqual(0.57);
+
+    // Real aerodynamic sail trim response: optimal upwind trim beats over-sheeted (stalled) and over-eased (luffing).
+    const upStalled = createBoatPhysics('s', 0, 0, 0.84);
+    const upLuffing = createBoatPhysics('l', 0, 0, 0.84);
+    upStalled.daggerNotch = 4;
+    upStalled.sailSheet = 0.0;
+    upLuffing.daggerNotch = 4;
+    upLuffing.sailSheet = 0.85;
+    for (let i = 0; i < 180; i++) {
+      stepBoatPhysics(upStalled, { steer: 0, sheet: 0, daggerDelta: 0 }, 1 / 30, i / 30);
+      stepBoatPhysics(upLuffing, { steer: 0, sheet: 0, daggerDelta: 0 }, 1 / 30, i / 30);
+    }
+    expect(upDown.speed).toBeGreaterThan(upStalled.speed * 1.4);
+    expect(upDown.speed).toBeGreaterThan(upLuffing.speed * 1.5);
+    expect(upStalled.telltaleOuter).toBe('stalled');
+    expect(upLuffing.telltaleInner).toBe('luffing');
   });
 
   it('uses exact Optimist hull polygon (SAT) for collisions, right-of-way, and 5s cooldown', () => {
