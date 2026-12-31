@@ -188,6 +188,9 @@ export class OptimistBoatMesh {
   private pitchVel = 0;
   private waveRoll = 0;
   private rollVel = 0;
+  private prevBowRelHeight = 0;
+  private slamCooldown = 0;
+  private pendingSlamImpact = 0;
 
   constructor(scene: Scene, id: string, isHero: boolean, accentHex = '#1b4d6e') {
     this.root = new TransformNode(`opti_root_${id}`, scene);
@@ -532,6 +535,16 @@ export class OptimistBoatMesh {
     this.root.setEnabled(visible);
   }
 
+  public consumeSlamImpact(): number {
+    const val = this.pendingSlamImpact;
+    this.pendingSlamImpact = 0;
+    return val;
+  }
+
+  public getWorldY(): number {
+    return this.root.position.y;
+  }
+
   update(state: OptimistVisualState, timeSeconds: number, dtSeconds = 1 / 60): void {
     const dt = Math.min(0.05, Math.max(0.001, dtSeconds));
 
@@ -581,9 +594,38 @@ export class OptimistBoatMesh {
     this.root.position.set(state.x, this.heaveY, state.z);
     this.root.rotation.set(0, -state.heading, 0);
 
-    const totalHeel = Math.max(-0.46, Math.min(0.46, state.heel * 0.78 + this.waveRoll * 0.65));
-    const totalPitch = Math.max(-0.32, Math.min(0.32, this.wavePitch * 0.90));
+    // 1) Balanço passivo mais vivo quando o Optimist está parado ou lento:
+    const lowSpeedT = Math.max(0, Math.min(1, 1 - state.speedRatio / 0.35));
+    const idleSwayBoost = 1.0 + lowSpeedT * lowSpeedT * 0.48;
+
+    const totalHeel = Math.max(-0.46, Math.min(0.46, state.heel * 0.78 + this.waveRoll * 0.65 * idleSwayBoost));
+    const totalPitch = Math.max(-0.32, Math.min(0.32, this.wavePitch * 0.90 * idleSwayBoost));
     this.hullGroup.rotation.set(totalPitch, 0, -totalHeel);
+
+    // 2) Detecção de batida da proa chata (pram bow) nas ondas:
+    this.slamCooldown = Math.max(0, this.slamCooldown - dt);
+    const bowWorldX = state.x + fwdX * 1.08;
+    const bowWorldZ = state.z + fwdZ * 1.08;
+    const bowWaveH = sampleOceanWave(bowWorldX, bowWorldZ, timeSeconds).height;
+    const bowY = this.root.position.y + Math.sin(this.wavePitch) * 1.08;
+    const bowRelHeight = bowY - bowWaveH;
+    const bowDropSpeed = (this.prevBowRelHeight - bowRelHeight) / Math.max(0.008, dt);
+    this.prevBowRelHeight = bowRelHeight;
+
+    if (
+      this.slamCooldown <= 0 &&
+      state.speed > 1.35 &&
+      bowRelHeight < 0.08 &&
+      bowDropSpeed > 0.65
+    ) {
+      const speedFactor = Math.min(1.0, (state.speed - 1.1) / 3.2);
+      const dropFactor = Math.min(1.0, (bowDropSpeed - 0.55) / 1.8);
+      const impact = Math.min(1.0, speedFactor * dropFactor);
+      if (impact > 0.14) {
+        this.pendingSlamImpact = Math.max(this.pendingSlamImpact, impact);
+        this.slamCooldown = 0.32;
+      }
+    }
 
     this.rudderPivot.rotation.y = -state.rudder * 0.9;
 

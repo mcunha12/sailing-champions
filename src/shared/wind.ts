@@ -11,13 +11,13 @@ const BASE_WIND_FROM_RAD = 0;
 const BASE_WIND_SPEED_MS = 6.2; // ~12 knots coastal breeze
 const MS_TO_KTS = 1.943844;
 
-// Synchronized dynamic wind with progressive ±25° shifts and moving gust bands.
+// Synchronized dynamic wind with realistic, slow coastal wind shifts (±15° over minutes) and moving gust bands.
 export function sampleWind(x: number, z: number, timeSeconds: number, seed = 0): WindSample {
   const t = timeSeconds + seed * 17.3;
 
-  const shiftPrimary = Math.sin(t * 0.042) * 0.29; // ~±16.5°
-  const shiftSecondary = Math.sin(t * 0.097 + 1.4) * 0.14; // ~±8°
-  const spatialShift = Math.sin(x * 0.006 + z * 0.004 - t * 0.05) * 0.04;
+  const shiftPrimary = Math.sin(t * 0.015) * 0.21; // ~±12° slow tactical shift (~7 min cycle)
+  const shiftSecondary = Math.sin(t * 0.032 + 1.4) * 0.055; // ~±3.2° gentle drift (~3.3 min cycle)
+  const spatialShift = Math.sin(x * 0.003 + z * 0.002 - t * 0.012) * 0.02;
   const fromRad = BASE_WIND_FROM_RAD + shiftPrimary + shiftSecondary + spatialShift;
 
   const globalGust = Math.sin(t * 0.075 + 0.6) * 1.1;

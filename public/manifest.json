@@ -1,0 +1,10 @@
+{
+  "name": "Sailing Champions",
+  "short_name": "Sailing",
+  "description": "Simulador multiplayer de regata da classe Optimist",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0b2239",
+  "theme_color": "#0d4f8b"
+}

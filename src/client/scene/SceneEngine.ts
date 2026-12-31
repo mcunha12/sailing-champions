@@ -15,9 +15,16 @@ import { OptimistBoatMesh, type OptimistVisualState } from './optimist.ts';
 import { CourseMarkers } from './buoys.ts';
 import { WindAndSprayEffects } from './windEffects.ts';
 import { WindSockIndicator } from './windsock.ts';
+import { WindArrow3DIndicator } from './windArrow3d.ts';
+import { WakeTrailSystem, type WakeBoatSample } from './wakeTrail.ts';
 import { SailingAudio } from './audio.ts';
-
-export type LookDirection = 'forward' | 'left' | 'right' | 'back';
+import { BoatCameraController } from './BoatCameraController.ts';
+import {
+  getDefaultSettings,
+  getMaxDprForQuality,
+  getShakeMultiplier,
+  type GameSettings
+} from '../settings.ts';
 
 const RIVAL_ACCENTS = ['#2c6e8f', '#8f3a2c', '#2e6f56', '#6b538c', '#8a6d2c', '#456375'];
 
@@ -38,6 +45,9 @@ export class SceneEngine {
   private markers: CourseMarkers | null = null;
   private windEffects: WindAndSprayEffects | null = null;
   private windSock: WindSockIndicator | null = null;
+  private windArrow3D: WindArrow3DIndicator | null = null;
+  private wakeTrail: WakeTrailSystem | null = null;
+  private cameraController: BoatCameraController | null = null;
   private idleBoat: OptimistBoatMesh | null = null;
   private shadowGenerator: ShadowGenerator | null = null;
   private pipeline: DefaultRenderingPipeline | null = null;
@@ -48,9 +58,8 @@ export class SceneEngine {
   private lastFrameMs = performance.now();
   private heroId: string | null = null;
   private latestState: RoomStateSnapshot | null = null;
-  private lookDir: LookDirection = 'forward';
-  private lookYawCurrent = 0;
   private isLiveRace = false;
+  private settings: GameSettings = getDefaultSettings();
 
   constructor(container: HTMLElement) {
     this.canvas = document.createElement('canvas');
@@ -98,12 +107,21 @@ export class SceneEngine {
     camera.minZ = 0.25;
     camera.maxZ = 4800;
     camera.fov = 0.94;
+    camera.layerMask = 0x0fffffff;
     this.camera = camera;
+
+    this.windArrow3D = new WindArrow3DIndicator(scene);
+    this.windArrow3D.updateViewport(this.canvas.clientWidth, this.canvas.clientHeight);
+    scene.activeCameras = [camera, this.windArrow3D.camera];
+    scene.cameraToUseForPointers = camera;
 
     this.ocean = createOceanEnvironment(scene);
     this.markers = new CourseMarkers(scene);
     this.windEffects = new WindAndSprayEffects(scene);
     this.windSock = new WindSockIndicator(scene);
+    this.wakeTrail = new WakeTrailSystem(scene, this.settings.graphicsQuality);
+    this.ocean.setWakeTexture(this.wakeTrail.getTexture());
+    this.cameraController = new BoatCameraController(this.canvas);
     this.idleBoat = new OptimistBoatMesh(scene, 'idle', true);
 
     // Real PCF soft shadow map from sunlight onto Optimist cockpit, floorboards & hull (NotSlopexe Ep. 4/8).
@@ -120,20 +138,22 @@ export class SceneEngine {
     pipeline.samples = 4;
     pipeline.fxaaEnabled = true;
     pipeline.bloomEnabled = true;
-    pipeline.bloomThreshold = 0.90;
-    pipeline.bloomWeight = 0.24;
-    pipeline.bloomKernel = 48;
+    pipeline.bloomThreshold = 0.88;
+    pipeline.bloomWeight = 0.30;
+    pipeline.bloomKernel = 56;
     pipeline.bloomScale = 0.5;
     pipeline.imageProcessingEnabled = true;
     pipeline.imageProcessing.toneMappingEnabled = true;
     pipeline.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-    pipeline.imageProcessing.exposure = 1.04;
-    pipeline.imageProcessing.contrast = 1.08;
+    pipeline.imageProcessing.exposure = 1.02;
+    pipeline.imageProcessing.contrast = 1.10;
     this.pipeline = pipeline;
 
     if (this.latestState) {
       this.syncRoomState(this.latestState, this.heroId);
     }
+
+    this.applyGraphicsProfile();
 
     eng.runRenderLoop(() => {
       if (this.disposed) return;
@@ -145,8 +165,51 @@ export class SceneEngine {
     this.audio.unlock();
   }
 
-  setLookDirection(dir: LookDirection): void {
-    this.lookDir = dir;
+  public applySettings(next: GameSettings): void {
+    this.settings = next;
+    this.applyGraphicsProfile();
+  }
+
+  private applyGraphicsProfile(): void {
+    if (!this.engine) return;
+    const q = this.settings.graphicsQuality;
+
+    const nativeDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const targetDpr = Math.min(nativeDpr, getMaxDprForQuality(q));
+    this.engine.setHardwareScalingLevel(1 / Math.max(0.5, targetDpr));
+
+    if (this.pipeline) {
+      this.pipeline.samples = q === 'high' ? 4 : q === 'balanced' ? 2 : 1;
+      this.pipeline.fxaaEnabled = true;
+      this.pipeline.bloomEnabled = q !== 'low';
+      this.pipeline.bloomWeight = q === 'high' ? 0.30 : 0.22;
+    }
+
+    if (this.shadowGenerator) {
+      this.shadowGenerator.filteringQuality =
+        q === 'high'
+          ? ShadowGenerator.QUALITY_HIGH
+          : q === 'balanced'
+            ? ShadowGenerator.QUALITY_MEDIUM
+            : ShadowGenerator.QUALITY_LOW;
+    }
+
+    if (this.scene && this.wakeTrail && this.ocean) {
+      const tex = this.wakeTrail.setQuality(this.scene, q);
+      this.ocean.setWakeTexture(tex);
+    }
+
+    this.windEffects?.setQuality(q);
+
+    this.engine.resize();
+  }
+
+  public getCameraYaw(): number {
+    return this.cameraController?.getCameraYaw() ?? 0;
+  }
+
+  public resetCameraBehindBoat(): void {
+    this.cameraController?.resetBehindBoat();
   }
 
   syncRoomState(state: RoomStateSnapshot | null, playerId: string | null): void {
@@ -219,7 +282,8 @@ export class SceneEngine {
   }
 
   private readonly handleResize = (): void => {
-    this.engine?.resize();
+    this.applyGraphicsProfile();
+    this.windArrow3D?.updateViewport(this.canvas.clientWidth, this.canvas.clientHeight);
   };
 
   private renderFrame(): void {
@@ -235,15 +299,18 @@ export class SceneEngine {
     let heroHeading = -0.42;
     let heroSpeed = 0.8;
     let heroSpeedRatio = 0.2;
+    let heroSlamImpact = 0;
+    const wakeSamples: WakeBoatSample[] = [];
     const windDirRad = this.latestState?.windDirRad ?? 0;
     const windSpeedKts = this.latestState?.windSpeedKts ?? 12;
 
     if (!this.isLiveRace) {
+      const idleHeading = -0.42 + Math.sin(elapsed * 0.35) * 0.04;
       this.idleBoat.update(
         {
           x: 2.2,
           z: 22,
-          heading: -0.42 + Math.sin(elapsed * 0.35) * 0.04,
+          heading: idleHeading,
           speed: 0.8,
           heel: -0.10 + Math.sin(elapsed * 0.7) * 0.03,
           pitch: Math.cos(elapsed * 0.6) * 0.02,
@@ -261,6 +328,14 @@ export class SceneEngine {
         elapsed,
         dt
       );
+      wakeSamples.push({
+        x: 2.2,
+        z: 22,
+        heading: idleHeading,
+        speed: 0.8,
+        speedRatio: 0.2,
+        slamImpact: 0
+      });
       this.camera.fov = 0.94;
       this.camera.position.set(-1.6, 2.35, 29.2);
       this.camera.setTarget(new Vector3(1.8, 1.35, 16.0));
@@ -289,7 +364,23 @@ export class SceneEngine {
       }
 
       const heroEntry = (this.heroId ? this.boats.get(this.heroId) : undefined) ?? this.boats.values().next().value;
-      if (heroEntry) {
+      for (const entry of this.boats.values()) {
+        const isHero = entry === heroEntry;
+        const slam = entry.mesh.consumeSlamImpact();
+        if (isHero) heroSlamImpact = slam;
+        if (!entry.current.ghost) {
+          wakeSamples.push({
+            x: entry.current.x,
+            z: entry.current.z,
+            heading: entry.current.heading,
+            speed: entry.current.speed,
+            speedRatio: entry.current.speedRatio,
+            slamImpact: slam
+          });
+        }
+      }
+
+      if (heroEntry && this.cameraController) {
         const h = heroEntry.current;
         focusX = h.x;
         focusZ = h.z;
@@ -297,37 +388,17 @@ export class SceneEngine {
         heroSpeed = h.speed;
         heroSpeedRatio = h.speedRatio;
 
-        const targetLookYaw =
-          this.lookDir === 'left'
-            ? -1.22
-            : this.lookDir === 'right'
-              ? 1.22
-              : this.lookDir === 'back'
-                ? Math.PI
-                : 0;
-        this.lookYawCurrent = lerpAngle(this.lookYawCurrent, targetLookYaw, Math.min(1, dt * 10));
-
-        // Dynamic speed-reactive FOV + subtle speed chop feel to amplify sensation of velocity.
-        const targetFov = 0.90 + Math.min(0.22, Math.max(0, (h.speedRatio - 0.15) * 0.24));
-        this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 4.5);
-
-        const camYaw = h.heading + this.lookYawCurrent;
-        const backDist = 5.05 - Math.min(0.28, h.speedRatio * 0.24);
-        const speedChop = Math.max(0, h.speedRatio - 0.45) * 0.035;
-        const chopY = Math.sin(elapsed * 14.5) * speedChop;
-        const camX = h.x - Math.sin(camYaw) * backDist;
-        const camZ = h.z + Math.cos(camYaw) * backDist;
-        const camY = heroEntry.mesh.root.position.y + 2.32 + chopY;
-
-        this.camera.position.set(camX, camY, camZ);
-        const lookDist = 14.0;
-        this.camera.setTarget(
-          new Vector3(
-            h.x + Math.sin(camYaw) * lookDist,
-            heroEntry.mesh.root.position.y + 1.40,
-            h.z - Math.cos(camYaw) * lookDist
-          )
-        );
+        this.cameraController.update(this.camera, {
+          boatX: h.x,
+          boatY: heroEntry.mesh.getWorldY(),
+          boatZ: h.z,
+          boatHeading: h.heading,
+          speedRatio: h.speedRatio,
+          waveSlamImpact: heroSlamImpact,
+          dt,
+          elapsed,
+          shakeMultiplier: getShakeMultiplier(this.settings.cameraShake)
+        });
       }
     }
 
@@ -336,8 +407,47 @@ export class SceneEngine {
       this.windSock.update(focusX, focusZ, windDirRad, windSpeedKts, elapsed);
     }
 
-    this.ocean.update(elapsed, focusX, focusZ, this.camera.position, focusX, focusZ, heroHeading, heroSpeed, heroSpeedRatio, windDirRad);
-    this.windEffects.update(dt, elapsed, focusX, focusZ, heroHeading, heroSpeed, heroSpeedRatio, windDirRad, windSpeedKts);
+    const showWindArrow =
+      this.latestState !== null &&
+      (this.latestState.phase === 'pre_start' || this.latestState.phase === 'racing');
+    this.windArrow3D?.update(
+      windDirRad,
+      windSpeedKts,
+      this.cameraController?.getCameraYaw() ?? 0,
+      elapsed,
+      dt,
+      showWindArrow
+    );
+
+    if (this.wakeTrail) {
+      this.wakeTrail.update(focusX, focusZ, wakeSamples, dt);
+      this.ocean.update(
+        elapsed,
+        focusX,
+        focusZ,
+        this.camera.position,
+        focusX,
+        focusZ,
+        heroHeading,
+        heroSpeed,
+        windDirRad,
+        this.wakeTrail.getOriginX(),
+        this.wakeTrail.getOriginZ(),
+        this.wakeTrail.worldSize
+      );
+    }
+    this.windEffects.update(
+      dt,
+      elapsed,
+      focusX,
+      focusZ,
+      heroHeading,
+      heroSpeed,
+      heroSpeedRatio,
+      windDirRad,
+      windSpeedKts,
+      heroSlamImpact
+    );
     this.markers.update(elapsed);
     this.scene.render();
   }
@@ -352,6 +462,9 @@ export class SceneEngine {
     this.markers?.dispose();
     this.windEffects?.dispose();
     this.windSock?.dispose();
+    this.windArrow3D?.dispose();
+    this.wakeTrail?.dispose();
+    this.cameraController?.dispose();
     this.idleBoat?.dispose();
     for (const entry of this.boats.values()) {
       entry.mesh.dispose();

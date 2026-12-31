@@ -7,6 +7,7 @@ import {
   StandardMaterial
 } from '@babylonjs/core';
 import { sampleOceanWave } from '../../shared/waves.ts';
+import type { GraphicsQuality } from '../settings.ts';
 
 interface WindStreak {
   mesh: Mesh;
@@ -55,7 +56,7 @@ function createSoftFoamDiscTexture(scene: Scene): DynamicTexture {
   ctx.fillRect(0, 0, 128, 128);
 
   // Subtle lacy bubble speckles inside the foam patch.
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
   for (let i = 0; i < 18; i++) {
     const a = i * 2.39996;
     const r = 10 + (i * 19) % 34;
@@ -69,10 +70,10 @@ function createSoftFoamDiscTexture(scene: Scene): DynamicTexture {
 }
 
 /**
- * Diegetic speed, foam & wind sensation:
- * 1. World-anchored 3D wake foam patches left behind on the water surface (rush past the hull & camera).
- * 2. Bow spray droplets kicking off both sides of the chine.
- * 3. Apparent-wind air streaks rushing past the boat & camera proportional to wind + boat speed.
+ * Diegetic speed, foam & wind sensation calibrated for the Optimist pram hull:
+ * 1. World-anchored 3D wake foam patches from flat-bow chines & wide transom stern.
+ * 2. Bow spray droplets + immediate slam bursts on wave impact.
+ * 3. Apparent-wind air streaks rushing past the boat & camera.
  */
 export class WindAndSprayEffects {
   private readonly streaks: WindStreak[] = [];
@@ -82,8 +83,9 @@ export class WindAndSprayEffects {
   private readonly wakePatches: WakePatch[] = [];
   private readonly wakePatchMat: StandardMaterial;
   private spraySpawnAccum = 0;
-  private wakeSpawnAccum = 0;
+  private wakeSpawnTimer = 0;
   private wakeSideToggle = 1;
+  private qualityScale = 1.0;
 
   constructor(scene: Scene) {
     this.streakMat = new StandardMaterial('windStreakMat', scene);
@@ -111,10 +113,10 @@ export class WindAndSprayEffects {
     this.sprayMat = new StandardMaterial('bowSprayMat', scene);
     this.sprayMat.emissiveColor = new Color3(0.96, 0.99, 1.0);
     this.sprayMat.diffuseColor = new Color3(0.96, 0.99, 1.0);
-    this.sprayMat.alpha = 0.74;
+    this.sprayMat.alpha = 0.76;
     this.sprayMat.disableLighting = true;
 
-    for (let i = 0; i < 48; i++) {
+    for (let i = 0; i < 56; i++) {
       const mesh = MeshBuilder.CreateSphere(`spray_${i}`, { diameter: 0.11, segments: 5 }, scene);
       mesh.material = this.sprayMat;
       mesh.renderingGroupId = 3;
@@ -132,7 +134,7 @@ export class WindAndSprayEffects {
     this.wakePatchMat.backFaceCulling = false;
     this.wakePatchMat.alpha = 0.68;
 
-    for (let i = 0; i < 54; i++) {
+    for (let i = 0; i < 64; i++) {
       const mesh = MeshBuilder.CreateDisc(`wakePatch_${i}`, { radius: 0.42, tessellation: 12 }, scene);
       mesh.rotation.x = Math.PI / 2;
       mesh.material = this.wakePatchMat;
@@ -152,6 +154,65 @@ export class WindAndSprayEffects {
     }
   }
 
+  public setQuality(quality: GraphicsQuality): void {
+    this.qualityScale = quality === 'high' ? 1.0 : quality === 'balanced' ? 0.75 : 0.45;
+    const maxStreaks = Math.max(12, Math.round(this.streaks.length * this.qualityScale));
+    for (let i = 0; i < this.streaks.length; i++) {
+      this.streaks[i]?.mesh.setEnabled(i < maxStreaks);
+    }
+  }
+
+  private spawnFoamPatch(
+    x: number,
+    z: number,
+    vx: number,
+    vz: number,
+    baseScale: number,
+    maxLife: number,
+    maxActive: number
+  ): void {
+    for (let i = 0; i < maxActive; i++) {
+      const patch = this.wakePatches[i];
+      if (!patch || patch.life > 0) continue;
+      patch.x = x;
+      patch.z = z;
+      patch.vx = vx;
+      patch.vz = vz;
+      patch.rotY = Math.random() * Math.PI * 2;
+      patch.baseScale = baseScale;
+      patch.maxLife = maxLife;
+      patch.life = maxLife;
+      patch.mesh.setEnabled(true);
+      return;
+    }
+  }
+
+  private spawnSprayDrop(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    maxLife: number,
+    maxActive: number
+  ): void {
+    for (let i = 0; i < maxActive; i++) {
+      const drop = this.sprays[i];
+      if (!drop || drop.life > 0) continue;
+      drop.x = x;
+      drop.y = y;
+      drop.z = z;
+      drop.vx = vx;
+      drop.vy = vy;
+      drop.vz = vz;
+      drop.maxLife = maxLife;
+      drop.life = maxLife;
+      drop.mesh.setEnabled(true);
+      return;
+    }
+  }
+
   update(
     dt: number,
     timeSeconds: number,
@@ -161,15 +222,19 @@ export class WindAndSprayEffects {
     boatSpeed: number,
     speedRatio: number,
     windFromRad: number,
-    windSpeedKts: number
+    windSpeedKts: number,
+    slamImpact = 0
   ): void {
     const fwdX = Math.sin(boatHeading);
     const fwdZ = -Math.cos(boatHeading);
     const rightX = Math.cos(boatHeading);
     const rightZ = Math.sin(boatHeading);
 
-    // 1. Apparent-wind air streaks: combine true wind + opposite of boat velocity so faster sailing
-    // makes wind lines visibly rush past the camera & sail!
+    const maxPatches = Math.max(18, Math.round(this.wakePatches.length * this.qualityScale));
+    const maxSprays = Math.max(18, Math.round(this.sprays.length * this.qualityScale));
+    const maxStreaks = Math.max(12, Math.round(this.streaks.length * this.qualityScale));
+
+    // 1. Apparent-wind air streaks
     const windSpeedMs = Math.max(2.5, windSpeedKts * 0.5144);
     const awx = -Math.sin(windFromRad) * windSpeedMs - fwdX * boatSpeed * 1.45;
     const awz = Math.cos(windFromRad) * windSpeedMs - fwdZ * boatSpeed * 1.45;
@@ -177,11 +242,13 @@ export class WindAndSprayEffects {
     const streakYaw = Math.atan2(awx, awz);
 
     const intensity = Math.min(1.2, Math.max(0.2, (windSpeedKts / 15) * 0.55 + speedRatio * 0.65));
-    this.streakMat.alpha = 0.14 + Math.min(0.32, intensity * 0.24);
+    this.streakMat.alpha = 0.14 + Math.min(0.30, intensity * 0.22);
 
     const box = 28;
     const half = box * 0.5;
-    for (const s of this.streaks) {
+    for (let i = 0; i < maxStreaks; i++) {
+      const s = this.streaks[i];
+      if (!s) continue;
       s.ox += awx * s.speedMul * dt;
       s.oz += awz * s.speedMul * dt;
       if (s.ox > half) s.ox -= box;
@@ -197,39 +264,73 @@ export class WindAndSprayEffects {
       s.mesh.scaling.z = 0.75 + Math.min(1.6, awSpeed * 0.11 + speedRatio * 0.65);
     }
 
-    // 2. World-anchored 3D wake foam patches: spawned at bow shoulders & stern, pinned to water coordinates
-    // so they visibly stream backward past the boat & under the camera!
-    if (boatSpeed > 0.45) {
-      const rate = 6 + Math.min(28, boatSpeed * 4.5 + speedRatio * 14);
-      this.wakeSpawnAccum += dt * rate;
-      while (this.wakeSpawnAccum >= 1) {
-        this.wakeSpawnAccum -= 1;
-        const patch = this.wakePatches.find((p) => p.life <= 0);
-        if (!patch) break;
-
+    // 2. World-anchored 3D foam patches calibrated to Optimist flat-bow chines & wide transom
+    const clampedRatio = Math.max(0, Math.min(1.25, speedRatio));
+    if (boatSpeed > 0.40) {
+      const emitInterval = (0.17 - Math.min(1, clampedRatio) * 0.134) / Math.max(0.45, this.qualityScale);
+      this.wakeSpawnTimer += dt;
+      while (this.wakeSpawnTimer >= emitInterval) {
+        this.wakeSpawnTimer -= emitInterval;
         this.wakeSideToggle = -this.wakeSideToggle;
-        const isBowShoulder = Math.random() > 0.42;
-        if (isBowShoulder) {
-          const side = this.wakeSideToggle;
-          patch.x = boatX + fwdX * (0.65 + Math.random() * 0.45) + rightX * side * (0.62 + Math.random() * 0.18);
-          patch.z = boatZ + fwdZ * (0.65 + Math.random() * 0.45) + rightZ * side * (0.62 + Math.random() * 0.18);
-          patch.vx = rightX * side * (0.45 + speedRatio * 0.75);
-          patch.vz = rightZ * side * (0.45 + speedRatio * 0.75);
-          patch.baseScale = 0.65 + speedRatio * 0.55;
-        } else {
-          // Stern turbulent wash right in front of the chase camera!
-          const jitter = (Math.random() - 0.5) * 0.65;
-          patch.x = boatX - fwdX * (1.15 + Math.random() * 0.35) + rightX * jitter;
-          patch.z = boatZ - fwdZ * (1.15 + Math.random() * 0.35) + rightZ * jitter;
-          patch.vx = rightX * jitter * 0.35;
-          patch.vz = rightZ * jitter * 0.35;
-          patch.baseScale = 0.85 + speedRatio * 0.75;
-        }
 
-        patch.rotY = Math.random() * Math.PI * 2;
-        patch.maxLife = 1.6 + Math.min(1.6, speedRatio * 1.4);
-        patch.life = patch.maxLife;
-        patch.mesh.setEnabled(true);
+        const baseScale = 0.78 + clampedRatio * 0.82;
+        const life = 1.7 + Math.min(1.7, clampedRatio * 1.4);
+
+        if (Math.random() > 0.45) {
+          // Flat-bow chines (along = +0.98, side = ±0.46)
+          const side = this.wakeSideToggle;
+          const px = boatX + fwdX * 0.98 + rightX * side * 0.46;
+          const pz = boatZ + fwdZ * 0.98 + rightZ * side * 0.46;
+          const vx = rightX * side * (0.48 + clampedRatio * 0.82);
+          const vz = rightZ * side * (0.48 + clampedRatio * 0.82);
+          this.spawnFoamPatch(px, pz, vx, vz, baseScale * 0.86, life, maxPatches);
+        } else {
+          // Wide Optimist transom stern (along = -1.14, side = ±0.45)
+          const sternSide = (Math.random() - 0.5) * 0.90;
+          const px = boatX - fwdX * 1.14 + rightX * sternSide;
+          const pz = boatZ - fwdZ * 1.14 + rightZ * sternSide;
+          const vx = rightX * sternSide * 0.35;
+          const vz = rightZ * sternSide * 0.35;
+          this.spawnFoamPatch(px, pz, vx, vz, baseScale, life, maxPatches);
+        }
+      }
+    }
+
+    // Immediate burst on flat-bow wave slam impact!
+    if (slamImpact > 0.15) {
+      const burstCount = Math.max(4, Math.round((6 + slamImpact * 6) * this.qualityScale));
+      for (let i = 0; i < burstCount; i++) {
+        const side = i % 2 === 0 ? 1 : -1;
+        const bx = boatX + fwdX * (0.94 + Math.random() * 0.18) + rightX * side * (0.42 + Math.random() * 0.14);
+        const bz = boatZ + fwdZ * (0.94 + Math.random() * 0.18) + rightZ * side * (0.42 + Math.random() * 0.14);
+        const by = sampleOceanWave(bx, bz, timeSeconds).height + 0.16;
+        const vSide = side * (1.4 + slamImpact * 2.2) * (0.75 + Math.random() * 0.5);
+        const vy = (1.9 + slamImpact * 2.5) * (0.75 + Math.random() * 0.45);
+        this.spawnSprayDrop(
+          bx,
+          by,
+          bz,
+          rightX * vSide + fwdX * boatSpeed * 0.25,
+          vy,
+          rightZ * vSide + fwdZ * boatSpeed * 0.25,
+          0.42 + Math.random() * 0.26,
+          maxSprays
+        );
+      }
+
+      // Extra white foam patches on both bow chines during slam
+      for (const side of [-1, 1]) {
+        const px = boatX + fwdX * 1.02 + rightX * side * 0.50;
+        const pz = boatZ + fwdZ * 1.02 + rightZ * side * 0.50;
+        this.spawnFoamPatch(
+          px,
+          pz,
+          rightX * side * (0.9 + slamImpact * 1.1),
+          rightZ * side * (0.9 + slamImpact * 1.1),
+          1.05 + slamImpact * 0.65,
+          2.2,
+          maxPatches
+        );
       }
     }
 
@@ -246,35 +347,34 @@ export class WindAndSprayEffects {
       p.vz *= Math.pow(0.35, dt);
       const age = 1 - p.life / p.maxLife;
       const waveY = sampleOceanWave(p.x, p.z, timeSeconds).height;
-      p.mesh.position.set(p.x, waveY + 0.045, p.z);
+      const liftY = 0.045 + clampedRatio * 0.025;
+      p.mesh.position.set(p.x, waveY + liftY, p.z);
       p.mesh.rotation.y = p.rotY;
-      // Grow softly as foam spreads on the water, then shrink away near end of life.
-      const fadeEnvelope = age < 0.7 ? 0.75 + age * 1.35 : (1 - age) / 0.3 * 1.65;
+      const fadeEnvelope = age < 0.7 ? 0.75 + age * 1.35 : ((1 - age) / 0.3) * 1.65;
       const sc = Math.max(0.05, p.baseScale * fadeEnvelope);
       p.mesh.scaling.set(sc, sc, sc);
     }
 
-    // 3. Bow spray fan kicking up off both sides of the hull!
+    // 3. Continuous bow spray fan kicking up off both sides of the flat bow
     if (speedRatio > 0.22 && boatSpeed > 0.75) {
       const sprayIntensity = Math.min(1.8, (speedRatio - 0.18) * 2.1);
-      this.spraySpawnAccum += dt * (sprayIntensity * 46);
+      this.spraySpawnAccum += dt * (sprayIntensity * 46 * this.qualityScale);
       while (this.spraySpawnAccum >= 1) {
         this.spraySpawnAccum -= 1;
-        const drop = this.sprays.find((d) => d.life <= 0);
-        if (!drop) break;
         const side = Math.random() > 0.5 ? 1 : -1;
-        const bx = boatX + fwdX * (0.85 + Math.random() * 0.25) + rightX * side * 0.52;
-        const bz = boatZ + fwdZ * (0.85 + Math.random() * 0.25) + rightZ * side * 0.52;
+        const bx = boatX + fwdX * (0.92 + Math.random() * 0.18) + rightX * side * 0.48;
+        const bz = boatZ + fwdZ * (0.92 + Math.random() * 0.18) + rightZ * side * 0.48;
         const by = sampleOceanWave(bx, bz, timeSeconds).height + 0.14;
-        drop.x = bx;
-        drop.y = by;
-        drop.z = bz;
-        drop.vx = rightX * side * (1.0 + Math.random() * 1.45 * sprayIntensity) + fwdX * boatSpeed * 0.25;
-        drop.vy = 0.85 + Math.random() * 1.15 * sprayIntensity;
-        drop.vz = rightZ * side * (1.0 + Math.random() * 1.45 * sprayIntensity) + fwdZ * boatSpeed * 0.25;
-        drop.maxLife = 0.34 + Math.random() * 0.30;
-        drop.life = drop.maxLife;
-        drop.mesh.setEnabled(true);
+        this.spawnSprayDrop(
+          bx,
+          by,
+          bz,
+          rightX * side * (1.0 + Math.random() * 1.45 * sprayIntensity) + fwdX * boatSpeed * 0.25,
+          0.85 + Math.random() * 1.15 * sprayIntensity,
+          rightZ * side * (1.0 + Math.random() * 1.45 * sprayIntensity) + fwdZ * boatSpeed * 0.25,
+          0.34 + Math.random() * 0.30,
+          maxSprays
+        );
       }
     }
 

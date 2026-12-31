@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PenaltyReason, RoomStateSnapshot } from '../shared/protocol.ts';
 import { GameNetClient, type ConnectionStatus } from './net/client.ts';
-import { SceneEngine, type LookDirection } from './scene/SceneEngine.ts';
+import { SceneEngine } from './scene/SceneEngine.ts';
 import { Entrada } from './ui/Entrada.tsx';
 import { SalaEspera } from './ui/SalaEspera.tsx';
-import { RegataHud } from './ui/RegataHud.tsx';
+import { RegataHud, type ActiveKeyIndicators } from './ui/RegataHud.tsx';
 import { Resultado } from './ui/Resultado.tsx';
+import { SettingsModal } from './ui/SettingsModal.tsx';
+import { loadSettings, saveSettings, type GameSettings } from './settings.ts';
+import { useFullscreen } from './utils/fullscreen.ts';
 
 function readInitialInviteCode(): string {
   const params = new URLSearchParams(window.location.search);
@@ -23,6 +26,9 @@ export function App() {
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connected');
   const [activeToast, setActiveToast] = useState<PenaltyReason | null>(null);
   const [hostTransferredNotice, setHostTransferredNotice] = useState(false);
+  const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const fullscreen = useFullscreen();
 
   const [viewport, setViewport] = useState(() => ({
     w: window.innerWidth,
@@ -32,11 +38,15 @@ export function App() {
   const keysRef = useRef<Set<string>>(new Set());
   const touchSteerRef = useRef<-1 | 0 | 1>(0);
   const touchSheetRef = useRef<-1 | 0 | 1>(0);
-  const touchLookRef = useRef<LookDirection>('forward');
-  const [touchUi, setTouchUi] = useState<{ steer: number; sheet: number; look: LookDirection }>({
+  const [touchUi, setTouchUi] = useState<{ steer: number; sheet: number }>({
     steer: 0,
-    sheet: 0,
-    look: 'forward'
+    sheet: 0
+  });
+  const [activeKeys, setActiveKeys] = useState<ActiveKeyIndicators>({
+    left: false,
+    right: false,
+    sheetOut: false,
+    sheetIn: false
   });
 
   const playerIdRef = useRef<string | null>(null);
@@ -106,6 +116,16 @@ export function App() {
     engineRef.current?.syncRoomState(roomState, playerId);
   }, [roomState, playerId]);
 
+  // Sync persisted user settings to 3D scene.
+  useEffect(() => {
+    engineRef.current?.applySettings(settings);
+  }, [settings]);
+
+  const handleSettingsChange = useCallback((next: GameSettings) => {
+    setSettings(next);
+    saveSettings(next);
+  }, []);
+
   const sendCurrentInput = useCallback((daggerDelta: -1 | 0 | 1 = 0) => {
     const keys = keysRef.current;
     let steer: -1 | 0 | 1 = touchSteerRef.current;
@@ -125,33 +145,37 @@ export function App() {
       else if (pull && !ease) sheet = 1;
     }
 
-    let look: LookDirection = touchLookRef.current;
-    if (look === 'forward') {
-      if (keys.has('KeyA')) look = 'left';
-      else if (keys.has('KeyD')) look = 'right';
-      else if (keys.has('KeyS') || keys.has('Space')) look = 'back';
-    }
-    engineRef.current?.setLookDirection(look);
     netRef.current?.sendInput({ steer, sheet, daggerDelta });
   }, []);
 
-  // Keyboard bindings for all 9 commands during pre_start & racing.
+  // Keyboard bindings for rudder, sail trim & daggerboard during pre_start & racing.
   const isOnWater = roomState !== null && (roomState.phase === 'pre_start' || roomState.phase === 'racing');
 
   useEffect(() => {
     if (!isOnWater) {
       keysRef.current.clear();
-      engineRef.current?.setLookDirection('forward');
+      setActiveKeys({ left: false, right: false, sheetOut: false, sheetIn: false });
       return;
     }
 
+    const syncActiveKeys = () => {
+      const k = keysRef.current;
+      setActiveKeys({
+        left: k.has('ArrowLeft'),
+        right: k.has('ArrowRight'),
+        sheetOut: k.has('ArrowUp'),
+        sheetIn: k.has('ArrowDown')
+      });
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) {
+      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.code)) {
         e.preventDefault();
       }
       if (e.repeat) return;
       keysRef.current.add(e.code);
+      syncActiveKeys();
 
       if (e.code === 'KeyE') {
         sendCurrentInput(-1); // Raise daggerboard (toward 0%)
@@ -164,6 +188,7 @@ export function App() {
 
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current.delete(e.code);
+      syncActiveKeys();
       sendCurrentInput(0);
     };
 
@@ -193,9 +218,36 @@ export function App() {
     setActiveToast(null);
   };
 
+  const isInRaceHud = !mustLockPortrait && roomState !== null && playerId !== null && roomState.phase !== 'lobby' && !showResults;
+
   return (
     <>
       <div ref={sceneContainerRef} className="scene-root" />
+
+      {!isInRaceHud && !mustLockPortrait && (
+        <div className="sc-top-utility-bar">
+          <button
+            type="button"
+            className="sc-icon-btn ui-interactive"
+            onClick={() => void fullscreen.toggleFullscreen()}
+            aria-label={fullscreen.isFullscreen ? 'Sair da tela cheia' : 'Entrar em tela cheia'}
+            title={fullscreen.isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+          >
+            <span className="material-symbols-outlined">
+              {fullscreen.isFullscreen ? 'fullscreen_exit' : 'fullscreen'}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="sc-icon-btn ui-interactive"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Abrir configurações"
+            title="Configurações"
+          >
+            <span className="material-symbols-outlined">settings</span>
+          </button>
+        </div>
+      )}
 
       {mustLockPortrait ? (
         <div className="portrait-lock">
@@ -243,12 +295,16 @@ export function App() {
         />
       ) : (
         <RegataHud
-          state={roomState}
-          playerId={playerId}
+          roomState={roomState}
+          myId={playerId}
+          myBoat={myBoat}
           isDesktop={isDesktop}
-          connectionStatus={connectionStatus}
+          settings={settings}
+          isFullscreen={fullscreen.isFullscreen}
+          activeKeys={activeKeys}
+          touchUi={touchUi}
+          disconnected={connectionStatus !== 'connected'}
           activeToast={activeToast}
-          touchState={touchUi}
           onTouchSteer={(val) => {
             touchSteerRef.current = val;
             setTouchUi((u) => ({ ...u, steer: val }));
@@ -260,15 +316,46 @@ export function App() {
             sendCurrentInput(0);
           }}
           onTouchDagger={(delta) => sendCurrentInput(delta)}
-          onTouchLook={(dir) => {
-            touchLookRef.current = dir;
-            setTouchUi((u) => ({ ...u, look: dir }));
-            sendCurrentInput(0);
-          }}
+          onToggleFullscreen={() => void fullscreen.toggleFullscreen()}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onResetCamera={() => engineRef.current?.resetCameraBehindBoat()}
           onRetryReconnect={() => netRef.current?.retryReconnect()}
           onLeave={handleLeave}
         />
       )}
+
+      {fullscreen.iosHintVisible && (
+        <div className="sc-ios-hint ui-interactive" role="status">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+            <span>
+              No Safari do iOS, toque em <strong>Compartilhar</strong> e depois em{' '}
+              <strong>Adicionar à Tela de Início</strong> para jogar em tela cheia.
+            </span>
+            <button
+              type="button"
+              onClick={fullscreen.dismissIosHint}
+              aria-label="Fechar aviso"
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: '#c4d5e2',
+                cursor: 'pointer',
+                padding: 2,
+                display: 'inline-flex'
+              }}
+            >
+              <span className="material-symbols-outlined" style={{ fontSize: 18 }}>close</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        onChange={handleSettingsChange}
+        onClose={() => setSettingsOpen(false)}
+      />
     </>
   );
 }
