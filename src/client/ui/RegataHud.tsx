@@ -1,4 +1,5 @@
 import React from 'react';
+import { getTargetPosition } from '../../shared/course.ts';
 import type { BoatSnapshot, PenaltyReason, RoomStateSnapshot } from '../../shared/protocol.ts';
 import {
   convertBoatSpeed,
@@ -110,10 +111,16 @@ export const RegataHud: React.FC<RegataHudProps> = ({
   const isSurfing = (myBoat?.legSpeedRatio ?? 0) > 1.02;
 
   const daggerNotch = myBoat?.daggerNotch ?? 4;
-  const sailPct = Math.round((1 - (myBoat?.sailSheet ?? 0.5)) * 100);
 
   const isOcs = Boolean(myBoat?.ocs);
   const targetLabel = getTargetLabel(myBoat?.nextMark ?? 'start', isOcs);
+
+  let arrowDeg = 0;
+  if (myBoat) {
+    const target = getTargetPosition(myBoat.nextMark, myBoat.ocs);
+    const bearingWorld = Math.atan2(target.x - myBoat.x, -(target.z - myBoat.z));
+    arrowDeg = ((bearingWorld - myBoat.heading) * 180) / Math.PI;
+  }
 
   const leftActive = touchUi.steer < 0 || activeKeys.left;
   const rightActive = touchUi.steer > 0 || activeKeys.right;
@@ -122,29 +129,19 @@ export const RegataHud: React.FC<RegataHudProps> = ({
 
   return (
     <div className="sc-hud-root">
-      {/* TOPO ESQUERDO */}
+      {/* TOPO ESQUERDO: compacto em 1 linha */}
       <div className="sc-hud-top-left">
         <div className="sc-race-card">
-          <div className="sc-pos-block">
-            <span className="sc-micro-label">POS</span>
-            <div className="sc-pos-value">
-              <span className="sc-pos-main">{myRank}º</span>
-              <span className="sc-pos-total">/{totalBoats}</span>
-            </div>
+          <div className="sc-pos-value">
+            <span className="sc-pos-main">{myRank}º</span>
+            <span className="sc-pos-total">/{totalBoats}</span>
           </div>
-
           <div className="sc-race-divider" />
-
-          <div className="sc-time-block">
-            <span className="sc-micro-label">
-              {roomState.phase === 'pre_start' ? 'LARGADA' : 'TEMPO'}
-            </span>
-            <span className={`sc-time-value ${roomState.phase === 'pre_start' ? 'is-countdown' : ''}`}>
-              {roomState.phase === 'pre_start'
-                ? `-${formatClock(roomState.countdownSeconds)}`
-                : formatClock(roomState.raceTimeSeconds)}
-            </span>
-          </div>
+          <span className={`sc-time-value ${roomState.phase === 'pre_start' ? 'is-countdown' : ''}`}>
+            {roomState.phase === 'pre_start'
+              ? `-${formatClock(roomState.countdownSeconds)}`
+              : formatClock(roomState.raceTimeSeconds)}
+          </span>
         </div>
 
         {(myBoat?.penaltySeconds ?? 0) > 0 && (
@@ -157,27 +154,32 @@ export const RegataHud: React.FC<RegataHudProps> = ({
 
         {roomState.finishCutoffRemainingSeconds !== null && (
           <div className="sc-cutoff-badge">
-            Encerramento: {formatClock(roomState.finishCutoffRemainingSeconds)}
+            Fim: {formatClock(roomState.finishCutoffRemainingSeconds)}
           </div>
         )}
       </div>
 
-      {/* TOPO CENTRAL (Seta 3D renderiza no slot acima das pílulas) */}
+      {/* TOPO CENTRAL: colado no topo, sem seta 3D */}
       <div className="sc-hud-top-center">
-        <div className="sc-wind-3d-slot" aria-hidden="true" />
-
         <div className="sc-center-telemetry">
+          <div className={`sc-objective-pill ${isOcs ? 'is-ocs' : ''}`}>
+            {isOcs ? (
+              <span className="material-symbols-outlined sc-obj-icon">u_turn_left</span>
+            ) : (
+              <span
+                className="ms-icon-fill sc-obj-icon"
+                style={{ transform: `rotate(${arrowDeg}deg)`, transition: 'transform 0.08s linear' }}
+              >
+                navigation
+              </span>
+            )}
+            <span className="sc-obj-text">{targetLabel}</span>
+          </div>
+
           <div className={`sc-wind-pill ${getWindTierClass(roomState.windSpeedKts)}`}>
             <span className="material-symbols-outlined sc-wind-icon">air</span>
             <span className="sc-wind-num">{windVal.toFixed(1)}</span>
             <span className="sc-wind-unit">{unitLabel}</span>
-          </div>
-
-          <div className={`sc-objective-pill ${isOcs ? 'is-ocs' : ''}`}>
-            <span className="material-symbols-outlined sc-obj-icon">
-              {isOcs ? 'u_turn_left' : 'flag'}
-            </span>
-            <span className="sc-obj-text">{targetLabel}</span>
           </div>
         </div>
       </div>
@@ -186,9 +188,9 @@ export const RegataHud: React.FC<RegataHudProps> = ({
       <div className="sc-hud-top-right">
         <button
           type="button"
-          className="sc-icon-btn ui-interactive"
+          className="sc-icon-btn sc-hud-icon-btn ui-interactive"
           onClick={onResetCamera}
-          title="Centralizar câmera atrás do barco"
+          title="Centralizar câmera"
           aria-label="Centralizar câmera"
         >
           <span className="material-symbols-outlined">my_location</span>
@@ -196,7 +198,7 @@ export const RegataHud: React.FC<RegataHudProps> = ({
 
         <button
           type="button"
-          className="sc-icon-btn ui-interactive"
+          className="sc-icon-btn sc-hud-icon-btn ui-interactive"
           onClick={onToggleFullscreen}
           title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
           aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
@@ -208,7 +210,7 @@ export const RegataHud: React.FC<RegataHudProps> = ({
 
         <button
           type="button"
-          className="sc-icon-btn ui-interactive"
+          className="sc-icon-btn sc-hud-icon-btn ui-interactive"
           onClick={onOpenSettings}
           title="Configurações"
           aria-label="Configurações"
@@ -218,7 +220,7 @@ export const RegataHud: React.FC<RegataHudProps> = ({
 
         <button
           type="button"
-          className="sc-icon-btn sc-icon-btn--danger ui-interactive"
+          className="sc-icon-btn sc-hud-icon-btn sc-icon-btn--danger ui-interactive"
           onClick={onLeave}
           title="Sair da regata"
           aria-label="Sair da regata"
@@ -229,16 +231,15 @@ export const RegataHud: React.FC<RegataHudProps> = ({
 
       {disconnected && (
         <div className="sc-disconnect-banner ui-interactive">
-          <span>Conexão instável com a sala</span>
+          <span>Conexão instável</span>
           <button type="button" className="sc-retry-btn" onClick={onRetryReconnect}>
             Reconectar
           </button>
         </div>
       )}
 
-      {/* LADO ESQUERDO: LEME (sempre visível em PC e mobile) */}
+      {/* LADO ESQUERDO: LEME */}
       <div className="sc-controls-left">
-        <div className="sc-control-label-cap">LEME</div>
         <div className="sc-steer-pad">
           <button
             type="button"
@@ -280,50 +281,39 @@ export const RegataHud: React.FC<RegataHudProps> = ({
         </div>
       </div>
 
-      {/* CENTRO INFERIOR: VELOCÍMETRO ESPORTIVO COM DEGRADÊ VERDE -> VERMELHO */}
+      {/* CENTRO INFERIOR: barra fina de velocidade rente à borda (não cobre o barco) */}
       <div className="sc-speedo-cluster">
-        <div className="sc-speedo-top">
+        <div className="sc-speedo-inline">
           <div className="sc-speedo-readout">
             <span className={`sc-speedo-number ${isSurfing ? 'is-surf' : ''}`}>
               {primarySpeed.toFixed(1)}
             </span>
-            <div className="sc-speedo-units">
-              <span className="sc-speedo-unit-main">{unitLabel}</span>
+            <span className="sc-speedo-unit-main">{unitLabel}</span>
+            {isDesktop && (
               <span className="sc-speedo-unit-sub">
-                {secondarySpeed.toFixed(1)} {secondaryLabel}
+                ({secondarySpeed.toFixed(1)} {secondaryLabel})
               </span>
-            </div>
+            )}
           </div>
 
-          <div className={`sc-eff-chip ${isSurfing ? 'is-surf' : ''}`}>
-            {legPct}%
+          <div className="sc-speedo-bar-track" aria-label={`Velocidade ${legPct}%`}>
+            <div
+              className={`sc-speedo-bar-fill ${isSurfing ? 'is-surf' : ''}`}
+              style={{ width: `${gaugeFillPct}%` }}
+            />
           </div>
-        </div>
 
-        <div className="sc-speedo-bar-track" aria-label={`Velocidade ${legPct}%`}>
-          <div
-            className={`sc-speedo-bar-fill ${isSurfing ? 'is-surf' : ''}`}
-            style={{ width: `${gaugeFillPct}%` }}
-          />
-          <div className="sc-speedo-ticks" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-            <span />
-          </div>
+          <span className={`sc-eff-chip ${isSurfing ? 'is-surf' : ''}`}>{legPct}%</span>
         </div>
       </div>
 
-      {/* LADO DIREITO: BOLINA + VELA (sempre visível em PC e mobile) */}
+      {/* LADO DIREITO: BOLINA + VELA */}
       <div className="sc-controls-right">
         <div className="sc-control-group">
-          <div className="sc-control-label-cap">
-            BOLINA
-            <span className="sc-dagger-leds" aria-label={`Nível da bolina ${daggerNotch} de 4`}>
-              {[1, 2, 3, 4].map((lvl) => (
-                <span key={lvl} className={`sc-led ${daggerNotch >= lvl ? 'is-on' : ''}`} />
-              ))}
-            </span>
+          <div className="sc-dagger-leds" aria-label={`Nível da bolina ${daggerNotch} de 4`}>
+            {[1, 2, 3, 4].map((lvl) => (
+              <span key={lvl} className={`sc-led ${daggerNotch >= lvl ? 'is-on' : ''}`} />
+            ))}
           </div>
 
           <button
@@ -356,8 +346,6 @@ export const RegataHud: React.FC<RegataHudProps> = ({
         </div>
 
         <div className="sc-control-group">
-          <div className="sc-control-label-cap">VELA {sailPct}%</div>
-
           <button
             type="button"
             className={`sc-console-btn sc-console-btn--sail ui-interactive ${folgarActive ? 'is-pressed' : ''}`}

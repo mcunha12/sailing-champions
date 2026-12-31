@@ -10,6 +10,11 @@ import { SettingsModal } from './ui/SettingsModal.tsx';
 import { loadSettings, saveSettings, type GameSettings } from './settings.ts';
 import { useFullscreen } from './utils/fullscreen.ts';
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
 function readInitialInviteCode(): string {
   const params = new URLSearchParams(window.location.search);
   return (params.get('sala') ?? '').trim().toUpperCase().slice(0, 4);
@@ -28,6 +33,7 @@ export function App() {
   const [hostTransferredNotice, setHostTransferredNotice] = useState(false);
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const fullscreen = useFullscreen();
 
   const [viewport, setViewport] = useState(() => ({
@@ -70,6 +76,32 @@ export function App() {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  // Capture native PWA install prompt when available (Chrome/Android/Edge).
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => setInstallPrompt(null);
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  const handleInstallPwa = useCallback(async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    try {
+      const choice = await installPrompt.userChoice;
+      if (choice.outcome === 'accepted') setInstallPrompt(null);
+    } catch {
+      setInstallPrompt(null);
+    }
+  }, [installPrompt]);
 
   // Connect WebSocket client.
   useEffect(() => {
@@ -226,6 +258,18 @@ export function App() {
 
       {!isInRaceHud && !mustLockPortrait && (
         <div className="sc-top-utility-bar">
+          {installPrompt && (
+            <button
+              type="button"
+              className="sc-icon-btn sc-install-btn ui-interactive"
+              onClick={() => void handleInstallPwa()}
+              aria-label="Instalar aplicativo"
+              title="Instalar aplicativo"
+            >
+              <span className="material-symbols-outlined">download</span>
+              <span style={{ fontSize: 12, fontWeight: 700, paddingRight: 4 }}>Instalar</span>
+            </button>
+          )}
           <button
             type="button"
             className="sc-icon-btn ui-interactive"

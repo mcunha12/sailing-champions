@@ -15,7 +15,6 @@ import { OptimistBoatMesh, type OptimistVisualState } from './optimist.ts';
 import { CourseMarkers } from './buoys.ts';
 import { WindAndSprayEffects } from './windEffects.ts';
 import { WindSockIndicator } from './windsock.ts';
-import { WindArrow3DIndicator } from './windArrow3d.ts';
 import { WakeTrailSystem, type WakeBoatSample } from './wakeTrail.ts';
 import { SailingAudio } from './audio.ts';
 import { BoatCameraController } from './BoatCameraController.ts';
@@ -45,7 +44,6 @@ export class SceneEngine {
   private markers: CourseMarkers | null = null;
   private windEffects: WindAndSprayEffects | null = null;
   private windSock: WindSockIndicator | null = null;
-  private windArrow3D: WindArrow3DIndicator | null = null;
   private wakeTrail: WakeTrailSystem | null = null;
   private cameraController: BoatCameraController | null = null;
   private idleBoat: OptimistBoatMesh | null = null;
@@ -107,13 +105,7 @@ export class SceneEngine {
     camera.minZ = 0.25;
     camera.maxZ = 4800;
     camera.fov = 0.94;
-    camera.layerMask = 0x0fffffff;
     this.camera = camera;
-
-    this.windArrow3D = new WindArrow3DIndicator(scene);
-    this.windArrow3D.updateViewport(this.canvas.clientWidth, this.canvas.clientHeight);
-    scene.activeCameras = [camera, this.windArrow3D.camera];
-    scene.cameraToUseForPointers = camera;
 
     this.ocean = createOceanEnvironment(scene);
     this.markers = new CourseMarkers(scene);
@@ -283,7 +275,6 @@ export class SceneEngine {
 
   private readonly handleResize = (): void => {
     this.applyGraphicsProfile();
-    this.windArrow3D?.updateViewport(this.canvas.clientWidth, this.canvas.clientHeight);
   };
 
   private renderFrame(): void {
@@ -407,18 +398,6 @@ export class SceneEngine {
       this.windSock.update(focusX, focusZ, windDirRad, windSpeedKts, elapsed);
     }
 
-    const showWindArrow =
-      this.latestState !== null &&
-      (this.latestState.phase === 'pre_start' || this.latestState.phase === 'racing');
-    this.windArrow3D?.update(
-      windDirRad,
-      windSpeedKts,
-      this.cameraController?.getCameraYaw() ?? 0,
-      elapsed,
-      dt,
-      showWindArrow
-    );
-
     if (this.wakeTrail) {
       this.wakeTrail.update(focusX, focusZ, wakeSamples, dt);
       this.ocean.update(
@@ -462,7 +441,6 @@ export class SceneEngine {
     this.markers?.dispose();
     this.windEffects?.dispose();
     this.windSock?.dispose();
-    this.windArrow3D?.dispose();
     this.wakeTrail?.dispose();
     this.cameraController?.dispose();
     this.idleBoat?.dispose();
