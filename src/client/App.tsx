@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CourseId, PenaltyReason, PublicRoomSummary, RoomStateSnapshot } from '../shared/protocol.ts';
+import type { PenaltyReason, PublicRoomSummary, RoomStateSnapshot } from '../shared/protocol.ts';
 import { GameNetClient, type ConnectionStatus } from './net/client.ts';
 import { SceneEngine } from './scene/SceneEngine.ts';
 import { Entrada } from './ui/Entrada.tsx';
@@ -46,10 +46,9 @@ export function App() {
   const [menuPingMs, setMenuPingMs] = useState<number | null>(null);
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
-  const [selectedCourse, setSelectedCourse] = useState<CourseId>('medio');
   const [boatCustom, setBoatCustom] = useState<BoatCustomizationPrefs>(() => loadBoatCustomization());
   const [pendingEntry, setPendingEntry] = useState<
-    { kind: 'create'; nick: string; courseId: CourseId } | { kind: 'join'; nick: string; code: string } | null
+    { kind: 'create'; nick: string } | { kind: 'join'; nick: string; code: string } | null
   >(null);
   const fullscreen = useFullscreen();
 
@@ -181,11 +180,6 @@ export function App() {
   const handleSettingsChange = useCallback((next: GameSettings) => {
     setSettings(next);
     saveSettings(next);
-  }, []);
-
-  const handleCoursePreview = useCallback((courseId: CourseId) => {
-    setSelectedCourse(courseId);
-    engineRef.current?.setPreviewCourse(courseId);
   }, []);
 
   const handleBoatCustomChange = useCallback((next: BoatCustomizationPrefs) => {
@@ -369,14 +363,12 @@ export function App() {
           publicRooms={publicRooms}
           pingMs={menuPingMs}
           loadingRooms={loadingRooms}
-          selectedCourse={selectedCourse}
           boatCustom={boatCustom}
-          onSelectCourse={handleCoursePreview}
           onChangeBoatCustom={handleBoatCustomChange}
           onRefreshRooms={() => void refreshPublicRooms()}
-          onCreateRoom={(nick, courseId) => {
+          onCreateRoom={(nick) => {
             engineRef.current?.unlockAudio();
-            setPendingEntry({ kind: 'create', nick, courseId });
+            setPendingEntry({ kind: 'create', nick });
           }}
           onJoinRoom={(nick, code) => {
             engineRef.current?.unlockAudio();
@@ -495,7 +487,6 @@ export function App() {
             netRef.current?.send({
               type: 'create_room',
               nick: action.nick,
-              courseId: action.courseId,
               customization: normalizedCustom
             });
           } else {

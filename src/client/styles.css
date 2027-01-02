@@ -1889,18 +1889,15 @@ html, body, #root {
 
 .sc-course-map {
   width: 100%;
+  aspect-ratio: 360 / 154;
   height: auto;
-  max-height: 98px;
-  border-radius: 9px;
-  border: 1px solid rgba(126, 224, 255, 0.18);
+  border-radius: 10px;
+  border: 1px solid rgba(126, 224, 255, 0.22);
   display: block;
 }
 
 @media (max-height: 460px) {
   .sc-course-map {
-    max-height: 74px;
-  }
-  .sc-course-subtitle {
-    display: none;
+    max-height: 112px;
   }
 }

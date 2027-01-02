@@ -1,8 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
-import type { CourseId, PublicRoomSummary } from '../../shared/protocol.ts';
+import type { PublicRoomSummary } from '../../shared/protocol.ts';
 import { getCourseDefinition } from '../../shared/course.ts';
 import { HULL_COLOR_PRESETS, type BoatCustomizationPrefs } from '../settings.ts';
-import { CourseSelector } from './CourseSelector.tsx';
 
 export interface PromoBannerConfig {
   imageUrl: string;
@@ -17,13 +16,11 @@ interface EntradaProps {
   publicRooms: PublicRoomSummary[];
   pingMs: number | null;
   loadingRooms: boolean;
-  selectedCourse: CourseId;
   boatCustom: BoatCustomizationPrefs;
   promoBanner?: PromoBannerConfig | null;
-  onSelectCourse: (courseId: CourseId) => void;
   onChangeBoatCustom: (next: BoatCustomizationPrefs) => void;
   onRefreshRooms: () => void;
-  onCreateRoom: (nick: string, courseId: CourseId) => void;
+  onCreateRoom: (nick: string) => void;
   onJoinRoom: (nick: string, code: string) => void;
   onClearError: () => void;
 }
@@ -56,10 +53,8 @@ export function Entrada({
   publicRooms,
   pingMs,
   loadingRooms,
-  selectedCourse,
   boatCustom,
   promoBanner,
-  onSelectCourse,
   onChangeBoatCustom,
   onRefreshRooms,
   onCreateRoom,
@@ -95,7 +90,7 @@ export function Entrada({
     const valid = validateNick();
     if (!valid) return;
     setLocalError(null);
-    onCreateRoom(valid, selectedCourse);
+    onCreateRoom(valid);
   }
 
   function handleJoin(e: FormEvent): void {
@@ -212,8 +207,6 @@ export function Entrada({
               </div>
             </div>
           </div>
-
-          <CourseSelector value={selectedCourse} onChange={onSelectCourse} compact />
 
           <button
             type="button"

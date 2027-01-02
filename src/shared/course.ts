@@ -20,7 +20,6 @@ export interface BuoyDef {
 export interface CourseDefinition {
   id: CourseId;
   name: string;
-  subtitle: string;
   startLeft: Vec2;
   startRight: Vec2;
   boia1: Vec2;
@@ -33,6 +32,8 @@ export interface CourseDefinition {
   finishLeft: Vec2;
   finishRight: Vec2;
   finishCenter: Vec2;
+  /** True when start and finish share the exact same pair of buoys. */
+  sharedStartFinish: boolean;
   /** Direction of crossing the finish line: 'south' (+Z, downwind) or 'north' (-Z, upwind). */
   finishCrossDir: 'south' | 'north';
   buoys: readonly BuoyDef[];
@@ -41,33 +42,31 @@ export interface CourseDefinition {
 const COURSE_CURTO: CourseDefinition = {
   id: 'curto',
   name: 'Curto',
-  subtitle: 'Orça → Boia 1 → Popa → Chegada',
   startLeft: { x: -48, z: 0 },
   startRight: { x: 48, z: 0 },
   boia1: { x: 0, z: -210 },
-  boia1Turn: 'ccw', // Contorno por bombordo (anti-horário: entra pela direita, passa ao norte, sai pela esquerda em popa)
+  boia1Turn: 'ccw', // Contorno anti-horário (por bombordo: entra pela direita, passa ao norte, sai pela esquerda em popa)
   boia2: null,
   boia2Turn: null,
   gateLeft: null,
   gateRight: null,
   gateCenter: null,
-  finishLeft: { x: -48, z: 14 },
-  finishRight: { x: 48, z: 14 },
-  finishCenter: { x: 0, z: 14 },
+  // Mesmo par de boias para largada e chegada
+  finishLeft: { x: -48, z: 0 },
+  finishRight: { x: 48, z: 0 },
+  finishCenter: { x: 0, z: 0 },
+  sharedStartFinish: true,
   finishCrossDir: 'south',
   buoys: [
     { id: 'start_left', x: -48, z: 0, radius: 1.6, kind: 'start' },
     { id: 'start_right', x: 48, z: 0, radius: 1.6, kind: 'start' },
-    { id: 'boia_1', x: 0, z: -210, radius: 2.0, kind: 'mark1', turnDir: 'ccw' },
-    { id: 'finish_left', x: -48, z: 14, radius: 1.6, kind: 'finish' },
-    { id: 'finish_right', x: 48, z: 14, radius: 1.6, kind: 'finish' }
+    { id: 'boia_1', x: 0, z: -210, radius: 2.0, kind: 'mark1', turnDir: 'ccw' }
   ]
 };
 
 const COURSE_MEDIO: CourseDefinition = {
   id: 'medio',
   name: 'Médio',
-  subtitle: 'Orça → Boia 1 → Través → Boia 2 → Popa',
   startLeft: { x: -48, z: 0 },
   startRight: { x: 48, z: 0 },
   boia1: { x: 0, z: -240 },
@@ -80,6 +79,7 @@ const COURSE_MEDIO: CourseDefinition = {
   finishLeft: { x: 145, z: 20 },
   finishRight: { x: 245, z: 20 },
   finishCenter: { x: 195, z: 20 },
+  sharedStartFinish: false,
   finishCrossDir: 'south',
   buoys: [
     { id: 'start_left', x: -48, z: 0, radius: 1.6, kind: 'start' },
@@ -94,7 +94,6 @@ const COURSE_MEDIO: CourseDefinition = {
 const COURSE_LONGO: CourseDefinition = {
   id: 'longo',
   name: 'Longo',
-  subtitle: 'Orça → Boia 1 → Través → Boia 2 → Popa → Gate → Orça',
   startLeft: { x: -48, z: 0 },
   startRight: { x: 48, z: 0 },
   boia1: { x: 0, z: -240 },
@@ -107,6 +106,7 @@ const COURSE_LONGO: CourseDefinition = {
   finishLeft: { x: 155, z: -155 },
   finishRight: { x: 235, z: -155 },
   finishCenter: { x: 195, z: -155 },
+  sharedStartFinish: false,
   finishCrossDir: 'north', // Orça final do Gate (z=+10) até a Chegada (z=-155)
   buoys: [
     { id: 'start_left', x: -48, z: 0, radius: 1.6, kind: 'start' },
@@ -141,9 +141,12 @@ export interface CourseState {
   ocs: boolean;
   boia1EnteredZone: boolean;
   boia1PassedNorth: boolean;
-  boia1WrongWay: boolean;
+  /** Signed cumulative angular sweep around Boia 1 (+ = CW, - = CCW). */
+  boia1Winding: number;
   boia2EnteredZone: boolean;
   boia2PassedEast: boolean;
+  /** Signed cumulative angular sweep around Boia 2 (+ = CW, - = CCW). */
+  boia2Winding: number;
   gateEnteredBetween: boolean;
   gatePassedSouth: boolean;
   finished: boolean;
@@ -156,9 +159,10 @@ export function createInitialCourseState(): CourseState {
     ocs: false,
     boia1EnteredZone: false,
     boia1PassedNorth: false,
-    boia1WrongWay: false,
+    boia1Winding: 0,
     boia2EnteredZone: false,
     boia2PassedEast: false,
+    boia2Winding: 0,
     gateEnteredBetween: false,
     gatePassedSouth: false,
     finished: false,
@@ -187,6 +191,18 @@ export function getTargetLabel(nextMark: MarkId, ocs: boolean, courseId: CourseI
 
 function dist(ax: number, az: number, bx: number, bz: number): number {
   return Math.hypot(ax - bx, az - bz);
+}
+
+/** Polar angle around mark (bx, bz) viewed from above: 0 = North (-Z), +PI/2 = East (+X), -PI/2 = West (-X). */
+function polarAngleAround(x: number, z: number, bx: number, bz: number): number {
+  return Math.atan2(x - bx, -(z - bz));
+}
+
+function wrapDeltaAngle(d: number): number {
+  let out = d;
+  while (out > Math.PI) out -= Math.PI * 2;
+  while (out < -Math.PI) out += Math.PI * 2;
+  return out;
 }
 
 export interface CourseStepResult {
@@ -239,31 +255,41 @@ export function updateCourseProgress(
     return { ocsTriggered: false, markCompleted: null };
   }
 
-  // Leg 1: Boia 1 with strict rounding direction enforcement!
+  // Leg 1: Boia 1 — true signed winding-angle rounding check (works at any rounding radius,
+  // counts immediately upon completing a normal rounding curve, and strictly rejects opposite direction).
   if (cs.nextMark === 'boia_1') {
     const b1 = def.boia1;
     const d1 = dist(x, z, b1.x, b1.z);
-    if (d1 < 44) cs.boia1EnteredZone = true;
+    if (d1 < 65) {
+      if (cs.boia1EnteredZone) {
+        const aPrev = polarAngleAround(prevX, prevZ, b1.x, b1.z);
+        const aNow = polarAngleAround(x, z, b1.x, b1.z);
+        cs.boia1Winding += wrapDeltaAngle(aNow - aPrev);
+      } else {
+        cs.boia1EnteredZone = true;
+        cs.boia1Winding = 0;
+      }
+      if (z < b1.z) {
+        cs.boia1PassedNorth = true;
+      }
+    } else if (z > b1.z + 35) {
+      // Far south of the mark again: reset rounding accumulator cleanly.
+      cs.boia1EnteredZone = false;
+      cs.boia1PassedNorth = false;
+      cs.boia1Winding = 0;
+    }
 
     if (def.boia1Turn === 'ccw') {
-      // Curto: anti-horário (↺) -> passa ao norte vindo da direita/centro e sai pela ESQUERDA (x < b1.x - 4) indo para o sul.
-      // Se passar ao norte indo da esquerda para a direita (sentido horário errado), não conta!
-      if (cs.boia1EnteredZone && z < b1.z - 2) {
-        if (prevX >= b1.x - 2 && x <= b1.x + 14) {
-          cs.boia1PassedNorth = true;
-        }
-      }
-      if (cs.boia1PassedNorth && x < b1.x - 4 && z > b1.z - 12) {
+      // Curto (↺ CCW): pass north of Boia 1 while sweeping counter-clockwise (winding < -1.1 rad ≈ -63°),
+      // then exit on the west/south side heading downwind.
+      if (cs.boia1PassedNorth && cs.boia1Winding <= -1.1 && x < b1.x - 1 && z > b1.z - 8) {
         cs.nextMark = 'finish';
         return { ocsTriggered: false, markCompleted: 'boia_1' };
       }
     } else {
-      // Médio & Longo: horário (↻) -> passa ao norte (z < b1.z - 2) e sai para LESTE (x > b1.x + 8) indo em través para Boia 2.
-      // Passar pelo sul (sentido anti-horário errado) NÃO conta!
-      if (cs.boia1EnteredZone && z < b1.z - 2) {
-        cs.boia1PassedNorth = true;
-      }
-      if (cs.boia1PassedNorth && x > b1.x + 8 && z > b1.z - 42) {
+      // Médio & Longo (↻ CW): pass north of Boia 1 while sweeping clockwise (winding > +0.85 rad ≈ +49°),
+      // then exit heading east toward Boia 2.
+      if (cs.boia1PassedNorth && cs.boia1Winding >= 0.85 && x > b1.x + 2 && z > b1.z - 48) {
         cs.nextMark = def.boia2 ? 'boia_2' : 'finish';
         return { ocsTriggered: false, markCompleted: 'boia_1' };
       }
@@ -271,15 +297,24 @@ export function updateCourseProgress(
     return { ocsTriggered: false, markCompleted: null };
   }
 
-  // Leg 2 (Médio & Longo): Reach to Boia 2 -> strict clockwise (↻) rounding: pass east/north of Boia 2 then exit south!
+  // Leg 2 (Médio & Longo): Reach to Boia 2 (↻ CW) — pass east/north of Boia 2 sweeping clockwise, exit south.
   if (cs.nextMark === 'boia_2' && def.boia2) {
     const b2 = def.boia2;
     const d2 = dist(x, z, b2.x, b2.z);
-    if (d2 < 46) cs.boia2EnteredZone = true;
-    if (cs.boia2EnteredZone && x > b2.x + 2) {
-      cs.boia2PassedEast = true;
+    if (d2 < 65) {
+      if (cs.boia2EnteredZone) {
+        const aPrev = polarAngleAround(prevX, prevZ, b2.x, b2.z);
+        const aNow = polarAngleAround(x, z, b2.x, b2.z);
+        cs.boia2Winding += wrapDeltaAngle(aNow - aPrev);
+      } else {
+        cs.boia2EnteredZone = true;
+        cs.boia2Winding = 0;
+      }
+      if (x > b2.x) {
+        cs.boia2PassedEast = true;
+      }
     }
-    if (cs.boia2PassedEast && z > b2.z + 8 && x > b2.x - 36) {
+    if (cs.boia2PassedEast && cs.boia2Winding >= 0.75 && z > b2.z + 2 && x > b2.x - 42) {
       cs.nextMark = def.gateCenter ? 'gate' : 'finish';
       return { ocsTriggered: false, markCompleted: 'boia_2' };
     }
@@ -287,7 +322,7 @@ export function updateCourseProgress(
   }
 
   // Leg 3 (Longo): Downwind to Gate -> pass between gateLeft and gateRight going south (z > gate.z),
-  // then round either buoy (left CW or right CCW) and exit heading north (z < gate.z - 6) for final upwind!
+  // then round either buoy (left CW or right CCW) and exit heading north for final upwind!
   if (cs.nextMark === 'gate' && def.gateLeft && def.gateRight && def.gateCenter) {
     const gZ = def.gateCenter.z;
     const betweenX = x >= def.gateLeft.x - 6 && x <= def.gateRight.x + 6;
@@ -297,7 +332,6 @@ export function updateCourseProgress(
     if (cs.gateEnteredBetween && z > gZ + 4) {
       cs.gatePassedSouth = true;
     }
-    // Rounded either gateLeft (CW -> exits west/north) or gateRight (CCW -> exits east/north)
     const clearedLeft = x < def.gateLeft.x - 2 && z < gZ - 4;
     const clearedRight = x > def.gateRight.x + 2 && z < gZ - 4;
     const clearedNorthUpwind = cs.gatePassedSouth && z < gZ - 10 && Math.abs(x - def.gateCenter.x) > 16;

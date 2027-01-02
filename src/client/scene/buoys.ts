@@ -206,8 +206,10 @@ export class CourseMarkers {
     // Highly visible floating segmented start line between startLeft and startRight!
     this.buildFloatingLine('start', def.startLeft, def.startRight, this.startLineMat, group, 26);
 
-    // Highly visible floating segmented finish line between finishLeft and finishRight!
-    this.buildFloatingLine('finish', def.finishLeft, def.finishRight, this.finishLineMat, group, 22);
+    // Draw separate finish line only when finish does not share the same pair of buoys as start (Curto).
+    if (!def.sharedStartFinish) {
+      this.buildFloatingLine('finish', def.finishLeft, def.finishRight, this.finishLineMat, group, 22);
+    }
   }
 
   private buildFloatingLine(
