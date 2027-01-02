@@ -119,10 +119,6 @@ export function Entrada({
       <aside className="entry-dock ui-interactive">
         <div className="entry-left-col">
         <header className="entry-brand">
-          <div className="entry-brand-eyebrow">
-            <span className="material-symbols-outlined" style={{ fontSize: 15 }}>sailing</span>
-            <span>CLASSE OPTIMIST · 20 BARCOS</span>
-          </div>
           <h1 className="entry-brand-title">
             SAILING <span className="entry-brand-accent">CHAMPIONS</span>
           </h1>
