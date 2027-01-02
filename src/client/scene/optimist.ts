@@ -53,9 +53,10 @@ const DRAFT_M = 0.14;
 const SAIL_LUFF_Z = 0.03;
 const SAIL_FOOT_Y = 0.02;
 const SAIL_WIDTH = 1.92;
-const SAIL_LUFF_H = 1.68;
-const SAIL_PEAK_LIFT = 0.82;
-const SAIL_LEECH_TAPER = 0.26;
+const SAIL_LUFF_H = 1.50; // Authentic Optimist luff ends at mast top while sprit lifts peak high above
+const SAIL_PEAK_LIFT = 1.14; // High pointed sprit peak matching real IODA Optimist silhouette
+const SAIL_LEECH_TAPER = 0.42; // Steep angled head edge + tapered top leading to pointed peak
+const SPRIT_SIDE_X = -0.028; // Authentic Optimist sprit pole is ALWAYS on the port (left, -X) side of the sail
 const TT_SEGMENTS = 6;
 const TT_LENGTH = 0.28;
 const TT_HALF_W = 0.011;
@@ -172,9 +173,11 @@ function instantiateOptimistGlb(
 }
 
 function evalSailBase(zNorm: number, yNorm: number): { y: number; z: number } {
-  // Real Optimist spritsail silhouette: shorter luff along mast + tall angled sprit peak + subtle leech roach.
-  const y = SAIL_FOOT_Y + yNorm * SAIL_LUFF_H + yNorm * zNorm * SAIL_PEAK_LIFT;
-  const roach = Math.sin(yNorm * Math.PI) * 0.08 * zNorm;
+  // Real IODA Optimist spritsail silhouette:
+  // Shorter luff along mast + tall pointed sprit peak rising steeply above masthead + curved leech roach.
+  const headCurve = Math.sin(zNorm * Math.PI) * 0.05 * yNorm;
+  const y = SAIL_FOOT_Y + yNorm * SAIL_LUFF_H + yNorm * zNorm * SAIL_PEAK_LIFT + headCurve;
+  const roach = Math.sin(yNorm * Math.PI) * 0.10 * zNorm;
   const z = SAIL_LUFF_Z + zNorm * SAIL_WIDTH * (1 - SAIL_LEECH_TAPER * yNorm) + roach;
   return { y, z };
 }
@@ -189,15 +192,25 @@ function evalSailDeformX(
   luffAmount: number,
   timeSeconds: number
 ): number {
-  const camber =
-    Math.sin(zNorm * Math.PI) *
-    Math.sin(Math.min(1, yNorm * 0.92 + 0.08) * Math.PI) *
-    bellyStrength *
-    bellySign;
+  // Keep structural borders (luff, foot, head, leech) crisp so the Optimist silhouette never collapses downwind.
+  const chordProfile = Math.sin(zNorm * Math.PI);
+  const heightProfile = Math.sin(Math.min(1, yNorm * 0.94 + 0.06) * Math.PI);
+  let camber = chordProfile * heightProfile * bellyStrength * bellySign;
+
+  // Prevent sail cloth from clipping through the port-side (-X) sprit pole diagonal (from (0, 0.22) to (1, 1)).
+  if (camber < 0) {
+    const spritYNorm = 0.22 + zNorm * 0.78;
+    const distFromSprit = Math.abs(yNorm - spritYNorm);
+    if (distFromSprit < 0.24) {
+      const spritGuard = 0.35 + 0.65 * (distFromSprit / 0.24);
+      camber *= spritGuard;
+    }
+  }
+
   const flutter =
     luffAmount > 0.05
-      ? Math.sin(timeSeconds * 24 + bz * 5.2 + by * 3.1) * 0.085 * luffAmount * Math.sin(zNorm * Math.PI)
-      : Math.sin(timeSeconds * 6 + by * 2.5) * 0.007 * zNorm;
+      ? Math.sin(timeSeconds * 24 + bz * 5.2 + by * 3.1) * 0.085 * luffAmount * chordProfile
+      : Math.sin(timeSeconds * 6 + by * 2.5) * 0.006 * zNorm;
   return camber + flutter;
 }
 
@@ -634,10 +647,11 @@ export class OptimistBoatMesh {
       tie.parent = this.boomPivot;
     }
 
-    // Diagonal sprit pole (espicha) mathematically anchored from mast snotter to exact Peak corner!
+    // Diagonal sprit pole (espicha) ALWAYS on the port (left, -X) side of the sail,
+    // anchored from mast snotter to the exact pointed Peak corner!
     const peakCorner = evalSailBase(1.0, 1.0);
-    const spritStart = new Vector3(0.026, 0.46, 0.02);
-    const spritEnd = new Vector3(0.026, peakCorner.y, peakCorner.z);
+    const spritStart = new Vector3(SPRIT_SIDE_X, 0.36, 0.02);
+    const spritEnd = new Vector3(SPRIT_SIDE_X, peakCorner.y, peakCorner.z);
     const spritVec = spritEnd.subtract(spritStart);
     const spritLen = spritVec.length();
     const sprit = MeshBuilder.CreateCylinder(`sprit_${id}`, { diameter: 0.028, height: spritLen, tessellation: 8 }, scene);
@@ -852,10 +866,13 @@ export class OptimistBoatMesh {
     const birutaFlutter = Math.sin(timeSeconds * 11.5) * 0.035;
     this.birutaPivot.rotation.y = -state.awa + birutaFlutter;
 
-    // Update curved Dacron sail vertices: fuller crisp camber when sailEfficiency is high.
+    // Update curved Dacron sail vertices:
+    // Tighter, flatter airfoil upwind when sheeted in; deeper, structured fuller draft downwind without collapsing silhouette.
     const pos = this.sailMesh.getVerticesData(VertexBuffer.PositionKind);
-    const bellySign = state.sailAngle >= 0 ? 1 : -1;
-    const bellyStrength = (0.12 + state.sailEfficiency * 0.15) * (1 - state.luffAmount * 0.70);
+    const bellySign = state.awa >= 0 ? -1 : 1;
+    const absAwa = Math.abs(state.awa);
+    const downwindDraftBoost = Math.max(0, Math.min(1, (absAwa - 1.45) / 1.15)) * 0.09;
+    const bellyStrength = (0.11 + state.sailEfficiency * 0.12 + downwindDraftBoost) * (1 - state.luffAmount * 0.65);
     if (pos) {
       for (let i = 0; i < this.sailBaseNorms.length; i++) {
         const info = this.sailBaseNorms[i]!;

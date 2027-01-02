@@ -94,11 +94,13 @@ export class SceneEngine {
   private localBuoyCooldowns = new Map<string, number>();
   private poseSendAccum = 0;
   private onLocalBoatPose: ((pose: ClientBoatPose) => void) | null = null;
-  // Virtual Regatta-style autopilot: optional Auto-Trim (sail+daggerboard) & 1-click Auto-Tack/Jibe.
+  // Virtual Regatta-style autopilot: optional Auto-Trim (sail+daggerboard), TWA Lock & surgical PD Auto-Tack/Jibe.
   private autoTrimEnabled = false;
   private lastAutoDaggerMs = 0;
-  private autoTackTargetHeading: number | null = null;
+  private autoTackTargetTwa: number | null = null;
   private autoTackExpireMs = 0;
+  private lockedTwaRad: number | null = null;
+  private wasManualSteering = false;
   private onAutoTackStateChange: ((active: boolean) => void) | null = null;
 
   constructor(container: HTMLElement) {
@@ -261,10 +263,14 @@ export class SceneEngine {
   }
 
   public setLocalInput(input: BoatInput): void {
-    // Manual steering immediately cancels any active auto-tack maneuver so player always has priority.
-    if (input.steer !== 0 && this.autoTackTargetHeading !== null) {
-      this.autoTackTargetHeading = null;
-      this.onAutoTackStateChange?.(false);
+    // Manual steering immediately cancels any active auto-tack maneuver and releases TWA lock.
+    if (input.steer !== 0) {
+      this.lockedTwaRad = null;
+      this.wasManualSteering = true;
+      if (this.autoTackTargetTwa !== null) {
+        this.autoTackTargetTwa = null;
+        this.onAutoTackStateChange?.(false);
+      }
     }
     this.localInput.steer = input.steer;
     this.localInput.sheet = input.sheet;
@@ -275,6 +281,13 @@ export class SceneEngine {
 
   public setAutoTrim(enabled: boolean): void {
     this.autoTrimEnabled = enabled;
+    if (!enabled) {
+      this.lockedTwaRad = null;
+      if (this.autoTackTargetTwa !== null) {
+        this.autoTackTargetTwa = null;
+        this.onAutoTackStateChange?.(false);
+      }
+    }
   }
 
   public setAutoTackCallback(cb: ((active: boolean) => void) | null): void {
@@ -283,12 +296,12 @@ export class SceneEngine {
 
   /**
    * Virtual Regatta-style 1-click Tack (upwind/reach) or Jibe (downwind):
-   * mirrors the boat's current true-wind angle cleanly onto the opposite tack.
+   * locks onto the canonical optimal TWA on the opposite tack with zero-overshoot PD steering.
    */
   public triggerAutoTack(): void {
     if (!this.localHeroPhysics || !this.isLiveRace) return;
-    if (this.autoTackTargetHeading !== null) {
-      this.autoTackTargetHeading = null;
+    if (this.autoTackTargetTwa !== null) {
+      this.autoTackTargetTwa = null;
       this.onAutoTackStateChange?.(false);
       return;
     }
@@ -303,16 +316,17 @@ export class SceneEngine {
 
     let targetRelTwa: number;
     if (absTwa < 2.05) {
-      // Tack onto opposite upwind/reach angle (at least 45° off true wind so boat accelerates cleanly).
-      const clampedAngle = Math.max(0.79, Math.min(1.55, absTwa));
-      targetRelTwa = -side * clampedAngle;
+      // Close-hauled (<66°) always snaps cleanly to optimal 45.8° (0.80 rad) on the opposite tack;
+      // broader reaches mirror cleanly so the boat never degrades its angle across tacks.
+      const angle = absTwa <= 1.15 ? 0.80 : Math.min(1.65, absTwa);
+      targetRelTwa = -side * angle;
     } else {
-      // Jibe onto opposite broad-reach / downwind angle (~152°..165°).
-      const clampedDown = Math.max(2.55, Math.min(2.86, absTwa));
-      targetRelTwa = -side * clampedDown;
+      // Downwind jibe always snaps cleanly to optimal broad-reach/run ~152° (2.65 rad) on the opposite tack.
+      targetRelTwa = -side * 2.65;
     }
 
-    this.autoTackTargetHeading = normalizeAngle(wind.fromRad + targetRelTwa);
+    this.lockedTwaRad = null;
+    this.autoTackTargetTwa = targetRelTwa;
     this.autoTackExpireMs = performance.now() + 6500;
     this.onAutoTackStateChange?.(true);
   }
@@ -355,8 +369,10 @@ export class SceneEngine {
       this.localHeroPhysics = null;
       this.localHeroRaceKey = '';
       this.localBuoyCooldowns.clear();
-      if (this.autoTackTargetHeading !== null) {
-        this.autoTackTargetHeading = null;
+      this.lockedTwaRad = null;
+      this.wasManualSteering = false;
+      if (this.autoTackTargetTwa !== null) {
+        this.autoTackTargetTwa = null;
         this.onAutoTackStateChange?.(false);
       }
       for (const entry of this.boats.values()) {
@@ -547,7 +563,13 @@ export class SceneEngine {
         const subSteps = 4;
         const subDt = dt / subSteps;
 
-        // Resolve autopilot steering (Auto-Tack/Jibe) & Auto-Trim (sail + daggerboard) when active.
+        // Resolve autopilot steering (surgical PD Auto-Tack/Jibe + Casual TWA Lock) & Auto-Trim.
+        const heroWind = sampleWind(
+          this.localHeroPhysics.x,
+          this.localHeroPhysics.z,
+          syncedRaceTime,
+          windSeed
+        );
         let effSteer: number = this.localInput.steer;
         let effSheet: number = this.localInput.sheet;
         let effDagger: number = Math.sign(this.pendingDaggerDelta);
@@ -555,21 +577,50 @@ export class SceneEngine {
           this.pendingDaggerDelta -= Math.sign(this.pendingDaggerDelta);
         }
 
-        if (this.autoTackTargetHeading !== null && effSteer === 0) {
-          const err = normalizeAngle(this.autoTackTargetHeading - this.localHeroPhysics.heading);
-          if (Math.abs(err) < 0.055 || nowMs >= this.autoTackExpireMs) {
-            this.autoTackTargetHeading = null;
+        if (this.autoTackTargetTwa !== null && effSteer === 0) {
+          const targetHeading = normalizeAngle(heroWind.fromRad + this.autoTackTargetTwa);
+          const err = normalizeAngle(targetHeading - this.localHeroPhysics.heading);
+          if (
+            (Math.abs(err) < 0.03 && Math.abs(this.localHeroPhysics.angularVelocity) < 0.14) ||
+            nowMs >= this.autoTackExpireMs
+          ) {
+            this.lockedTwaRad = this.autoTrimEnabled ? this.autoTackTargetTwa : null;
+            this.autoTackTargetTwa = null;
             this.onAutoTackStateChange?.(false);
           } else {
-            effSteer = err > 0 ? 1 : -1;
+            // PD steering: smoothly counters angular velocity to land on exact target with zero overshoot.
+            const pd = err * 3.4 - this.localHeroPhysics.angularVelocity * 0.72;
+            effSteer = Math.max(-1, Math.min(1, pd));
+          }
+        } else if (this.autoTrimEnabled && effSteer === 0) {
+          // Casual TWA Lock: once player releases steering and rotation settles, hold exact angle to wind.
+          if (this.wasManualSteering && Math.abs(this.localHeroPhysics.angularVelocity) < 0.22) {
+            this.wasManualSteering = false;
+            const curTwa = normalizeAngle(this.localHeroPhysics.heading - heroWind.fromRad);
+            // Lock only outside dead-upwind no-go zone so player isn't trapped in irons.
+            this.lockedTwaRad = Math.abs(curTwa) >= 0.62 ? curTwa : null;
+          }
+          if (this.lockedTwaRad !== null) {
+            const desiredHeading = normalizeAngle(heroWind.fromRad + this.lockedTwaRad);
+            const err = normalizeAngle(desiredHeading - this.localHeroPhysics.heading);
+            if (Math.abs(err) > 0.015 || Math.abs(this.localHeroPhysics.angularVelocity) > 0.04) {
+              const pd = err * 2.6 - this.localHeroPhysics.angularVelocity * 0.55;
+              effSteer = Math.max(-0.5, Math.min(0.5, pd));
+            }
           }
         }
 
-        if ((this.autoTrimEnabled || this.autoTackTargetHeading !== null) && effSheet === 0) {
-          const targetSheet = computeIdealSheet(Math.abs(this.localHeroPhysics.awa));
+        if ((this.autoTrimEnabled || this.autoTackTargetTwa !== null) && effSheet === 0) {
+          // During auto-tack, pre-trim sail directly for the target tack angle so it exits smoothly on rails.
+          const refAngle =
+            this.autoTackTargetTwa !== null
+              ? Math.abs(this.autoTackTargetTwa) * 0.86
+              : Math.abs(this.localHeroPhysics.awa);
+          const targetSheet = computeIdealSheet(refAngle);
           const diff = this.localHeroPhysics.sailSheet - targetSheet;
-          if (diff > 0.025) effSheet = 1; // Caçar
-          else if (diff < -0.025) effSheet = -1; // Folgar
+          if (Math.abs(diff) > 0.015) {
+            effSheet = Math.max(-1, Math.min(1, diff * 10));
+          }
         }
 
         if (this.autoTrimEnabled && effDagger === 0 && nowMs - this.lastAutoDaggerMs >= 1600) {
