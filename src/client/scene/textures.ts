@@ -10,16 +10,20 @@ export function createDacronSailTexture(scene: Scene, sailNumber: string): Dynam
   const tex = new DynamicTexture(`sailTex_${sailNumber}`, { width: 512, height: 512 }, scene, true);
   const ctx = tex.getContext();
 
-  // Warm cream/ivory Dacron sunlit base (golden-hour backlit warmth).
+  const parts = sailNumber.trim().split(/\s+/);
+  const country = parts[0] ?? 'BRA';
+  const digits = parts[1] ?? '4166';
+
+  // Crisp white Optimist Dacron sailcloth with subtle sunlit shading.
   const bg = ctx.createLinearGradient(0, 0, 512, 512);
-  bg.addColorStop(0, '#f3ebd8');
-  bg.addColorStop(0.55, '#ede0c7');
-  bg.addColorStop(1, '#dfd0b4');
+  bg.addColorStop(0, '#f8fafc');
+  bg.addColorStop(0.55, '#f1f4f7');
+  bg.addColorStop(1, '#e6ebf0');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, 512, 512);
 
-  // Fine woven Dacron ripstop texture.
-  ctx.strokeStyle = 'rgba(130, 114, 90, 0.14)';
+  // Fine woven Dacron ripstop grid.
+  ctx.strokeStyle = 'rgba(120, 134, 148, 0.11)';
   ctx.lineWidth = 1;
   for (let i = 0; i < 512; i += 10) {
     ctx.beginPath();
@@ -32,72 +36,88 @@ export function createDacronSailTexture(scene: Scene, sailNumber: string): Dynam
     ctx.stroke();
   }
 
-  // Soft diagonal tension creases radiating upward/forward from the clew (bottom-right).
-  for (let c = 0; c < 9; c++) {
-    ctx.strokeStyle = c % 2 === 0 ? 'rgba(95, 78, 56, 0.12)' : 'rgba(255, 250, 238, 0.20)';
+  // Soft diagonal tension creases radiating from the clew (bottom-right).
+  for (let c = 0; c < 8; c++) {
+    ctx.strokeStyle = c % 2 === 0 ? 'rgba(95, 110, 126, 0.08)' : 'rgba(255, 255, 255, 0.28)';
     ctx.lineWidth = 3 + (c % 3) * 2;
     ctx.beginPath();
-    ctx.moveTo(500, 495 - c * 14);
+    ctx.moveTo(500, 495 - c * 15);
     ctx.quadraticCurveTo(320 - c * 12, 340 - c * 22, 60 + c * 24, 150 + c * 28);
     ctx.stroke();
   }
 
   // Horizontal Dacron panel stitching seams.
-  ctx.strokeStyle = 'rgba(98, 84, 66, 0.42)';
-  ctx.lineWidth = 1.6;
-  for (const y of [104, 208, 312, 416]) {
+  ctx.strokeStyle = 'rgba(120, 132, 146, 0.34)';
+  ctx.lineWidth = 1.4;
+  for (const y of [118, 224, 330, 428]) {
     ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.lineTo(512, y);
     ctx.stroke();
   }
 
-  // Dark navy foot-edge trim tape along bottom edge.
-  ctx.fillStyle = '#182532';
-  ctx.fillRect(0, 498, 512, 14);
-
-  // Reinforced corner patches.
-  ctx.fillStyle = 'rgba(190, 174, 148, 0.55)';
+  // Subtle corner reinforcement patches & red sailmaker tack mark (bottom-left like real Optimist).
+  ctx.fillStyle = 'rgba(205, 214, 224, 0.55)';
   ctx.beginPath();
-  ctx.arc(0, 512, 56, 0, Math.PI * 2);
-  ctx.arc(512, 512, 52, 0, Math.PI * 2);
-  ctx.arc(0, 0, 52, 0, Math.PI * 2);
-  ctx.arc(512, 0, 56, 0, Math.PI * 2);
+  ctx.arc(0, 512, 48, 0, Math.PI * 2);
+  ctx.arc(512, 512, 46, 0, Math.PI * 2);
+  ctx.arc(0, 0, 46, 0, Math.PI * 2);
+  ctx.arc(512, 0, 50, 0, Math.PI * 2);
   ctx.fill();
 
-  // Subtle ghosted bleed-through of opposite-side sail numbers (backlit translucency cue!).
+  // Horizontal lower visibility window near the foot (matches real Optimist sail photo).
+  ctx.fillStyle = 'rgba(145, 184, 216, 0.34)';
+  ctx.fillRect(156, 444, 240, 32);
+  ctx.strokeStyle = 'rgba(235, 241, 247, 0.9)';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(156, 444, 240, 32);
+
+  // Two leech battens (talas) along the trailing edge (right side).
+  ctx.fillStyle = 'rgba(160, 172, 184, 0.55)';
+  ctx.fillRect(424, 232, 84, 7);
+  ctx.fillRect(418, 354, 90, 7);
+
+  // Official Optimist burgundy-red color (#941b2c) for IODA insignia & staggered sail numbers.
+  const iodaRed = '#941b2c';
+
+  // 1) Official IODA Optimist insignia (O with vertical I extending below) in upper-right near leech.
+  ctx.strokeStyle = iodaRed;
+  ctx.lineWidth = 9;
+  ctx.beginPath();
+  ctx.arc(348, 86, 26, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(348, 60);
+  ctx.lineTo(348, 128);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(336, 128);
+  ctx.lineTo(360, 128);
+  ctx.stroke();
+
+  // 2) Ghosted mirrored bleed-through of opposite-side numbers (staggered slightly left/up like real IODA rules!).
   ctx.save();
-  ctx.fillStyle = 'rgba(30, 38, 48, 0.16)';
-  ctx.font = 'bold 48px Inter, Arial, sans-serif';
-  ctx.fillText(sailNumber, 172, 232);
+  ctx.translate(222, 0);
+  ctx.scale(-1, 1);
+  ctx.fillStyle = 'rgba(148, 27, 44, 0.30)';
+  ctx.font = '800 52px Inter, Arial, sans-serif';
+  ctx.fillText(country, -ctx.measureText(country).width * 0.5, 198);
+  ctx.font = '800 54px Inter, Arial, sans-serif';
+  ctx.fillText(digits, -ctx.measureText(digits).width * 0.5, 256);
   ctx.restore();
 
-  // Racing draft stripes.
-  ctx.fillStyle = 'rgba(22, 44, 66, 0.78)';
-  ctx.fillRect(24, 166, 456, 5);
-  ctx.fillRect(24, 340, 456, 5);
+  // 3) Primary 2-line sail numbers aligned on the right (leech side) below the IODA insignia.
+  ctx.save();
+  ctx.fillStyle = iodaRed;
+  ctx.font = '800 52px Inter, Arial, sans-serif';
+  ctx.fillText(country, 368 - ctx.measureText(country).width * 0.5, 188);
+  ctx.font = '800 56px Inter, Arial, sans-serif';
+  ctx.fillText(digits, 368 - ctx.measureText(digits).width * 0.5, 294);
+  ctx.restore();
 
-  // Optimist class insignia (IO) + crisp sail number.
-  ctx.strokeStyle = '#142638';
-  ctx.lineWidth = 10;
-  ctx.beginPath();
-  ctx.arc(244, 106, 29, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(244, 66);
-  ctx.lineTo(244, 146);
-  ctx.stroke();
-
-  ctx.fillStyle = '#142638';
-  ctx.font = 'bold 46px Inter, Arial, sans-serif';
-  ctx.fillText(sailNumber, 154, 286);
-
-  // Clear vinyl telltale window frame along luff (sky-tinted window behind the red/green telltales).
-  ctx.fillStyle = 'rgba(130, 168, 206, 0.42)';
-  ctx.fillRect(82, 128, 54, 246);
-  ctx.strokeStyle = 'rgba(245, 240, 228, 0.85)';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(82, 128, 54, 246);
+  // Small red sailmaker corner mark near tack (bottom-left).
+  ctx.fillStyle = iodaRed;
+  ctx.fillRect(42, 466, 12, 24);
 
   tex.update();
   return tex;

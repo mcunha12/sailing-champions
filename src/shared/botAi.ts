@@ -1,6 +1,6 @@
-import { COURSE, COURSE_BUOYS, type CourseState } from './course.ts';
+import { getCourseDefinition, type BuoyDef, type CourseState } from './course.ts';
 import { computeIdealSheet, normalizeAngle, type BoatPhysicsState } from './physics.ts';
-import type { BoatInput } from './protocol.ts';
+import type { BoatInput, CourseId } from './protocol.ts';
 import { sampleWind } from './wind.ts';
 
 export interface BotProfile {
@@ -183,7 +183,8 @@ function shouldBotYield(me: BoatPhysicsState, other: BoatPhysicsState, windFromR
 function computeAvoidanceOffset(
   me: BoatPhysicsState,
   allBoats: readonly BoatPhysicsState[],
-  windFromRad: number
+  windFromRad: number,
+  buoys: readonly BuoyDef[]
 ): { headingOffsetRad: number; urgent: boolean } {
   const fwdX = Math.sin(me.heading);
   const fwdZ = -Math.cos(me.heading);
@@ -195,7 +196,7 @@ function computeAvoidanceOffset(
 
   // 1. Static buoy avoidance (look ahead 3.4s with generous 5m clearance).
   const lookAheadT = 3.4;
-  for (const buoy of COURSE_BUOYS) {
+  for (const buoy of buoys) {
     const dx = buoy.x - me.x;
     const dz = buoy.z - me.z;
     const distNow = Math.hypot(dx, dz);
@@ -260,15 +261,47 @@ export function computeBotInput(
   isRacing: boolean,
   countdownSeconds: number,
   elapsedSeconds: number,
-  windSeed: number
+  windSeed: number,
+  courseId: CourseId = 'medio'
 ): BoatInput {
   if (boat.ghost || course.finished) {
     return { steer: 0, sheet: 0, daggerDelta: 0 };
   }
 
+  const def = getCourseDefinition(courseId);
   const p = bot.profile;
   const wind = sampleWind(boat.x, boat.z, elapsedSeconds, windSeed);
   const windFrom = wind.fromRad;
+
+  const steerUpwindTo = (wpX: number, wpZ: number, corridorCenterX: number): number => {
+    const directHeading = headingToward(boat.x, boat.z, wpX, wpZ);
+    const relToWind = normalizeAngle(directHeading - windFrom);
+    if (Math.abs(relToWind) >= closeHauledAngle - 0.04) {
+      return directHeading;
+    }
+    const distToMark = Math.hypot(wpX - boat.x, wpZ - boat.z);
+    const canTack = elapsedSeconds - bot.lastTackTimeSec >= p.minTackIntervalSec;
+    const pastLeft = boat.x < corridorCenterX - p.tackCorridorHalfW;
+    const pastRight = boat.x > corridorCenterX + p.tackCorridorHalfW;
+
+    const laylineReached =
+      (bot.currentTack === 1 && relToWind < -(closeHauledAngle * 0.72)) ||
+      (bot.currentTack === -1 && relToWind > closeHauledAngle * 0.72);
+
+    if (canTack) {
+      if (laylineReached && distToMark < 180) {
+        bot.currentTack = bot.currentTack === 1 ? -1 : 1;
+        bot.lastTackTimeSec = elapsedSeconds;
+      } else if (bot.currentTack === 1 && pastRight) {
+        bot.currentTack = -1;
+        bot.lastTackTimeSec = elapsedSeconds;
+      } else if (bot.currentTack === -1 && pastLeft) {
+        bot.currentTack = 1;
+        bot.lastTackTimeSec = elapsedSeconds;
+      }
+    }
+    return normalizeAngle(windFrom + bot.currentTack * closeHauledAngle);
+  };
 
   // Determine desired heading based on race phase & course leg.
   let desiredHeading = boat.heading;
@@ -326,80 +359,71 @@ export function computeBotInput(
       desiredHeading = normalizeAngle(windFrom + bot.currentTack * closeHauledAngle);
     }
   } else if (course.nextMark === 'boia_1') {
-    // --- LEG 1: UPWIND TO BOIA 1 (PORT ROUNDING) ---
+    // --- LEG 1: UPWIND TO BOIA 1 ---
+    const b1 = def.boia1;
     let wpX: number;
     let wpZ: number;
-    if (!course.boia1PassedNorth) {
-      // Approach cleanly inside the 42m rounding zone and north-west of Boia 1 without touching it.
-      if (!course.boia1EnteredZone && boat.z < COURSE.boia1.z - 12) {
-        // Overshot north outside the 42m zone: head directly toward a safe point inside the zone.
-        wpX = COURSE.boia1.x - 10;
-        wpZ = COURSE.boia1.z - 8;
-      } else {
-        wpX = COURSE.boia1.x - p.roundingMargin * 0.9;
-        wpZ = COURSE.boia1.z - p.roundingMargin - 2.0;
-      }
-    } else {
-      // Cleared north of Boia 1: bear away east toward the gate.
-      wpX = COURSE.boia1.x + 28;
-      wpZ = COURSE.boia1.z - 4;
-    }
-
-    const directHeading = headingToward(boat.x, boat.z, wpX, wpZ);
-    const relToWind = normalizeAngle(directHeading - windFrom);
-
-    if (Math.abs(relToWind) >= closeHauledAngle - 0.04) {
-      // Can lay the mark directly!
-      desiredHeading = directHeading;
-    } else {
-      // Upwind beating: manage tacks with laylines & corridor boundaries.
-      const distToMark = Math.hypot(wpX - boat.x, wpZ - boat.z);
-      const canTack = elapsedSeconds - bot.lastTackTimeSec >= p.minTackIntervalSec;
-      const corridorCenter = p.preferredSide * 24;
-      const pastLeft = boat.x < corridorCenter - p.tackCorridorHalfW;
-      const pastRight = boat.x > corridorCenter + p.tackCorridorHalfW;
-
-      // Layline check: if heading to mark is close to opposite tack's close-hauled angle, tack to lay the mark.
-      const laylineReached =
-        (bot.currentTack === 1 && relToWind < -(closeHauledAngle * 0.72)) ||
-        (bot.currentTack === -1 && relToWind > closeHauledAngle * 0.72);
-
-      if (canTack) {
-        if (laylineReached && distToMark < 180) {
-          bot.currentTack = bot.currentTack === 1 ? -1 : 1;
-          bot.lastTackTimeSec = elapsedSeconds;
-        } else if (bot.currentTack === 1 && pastRight) {
-          bot.currentTack = -1;
-          bot.lastTackTimeSec = elapsedSeconds;
-        } else if (bot.currentTack === -1 && pastLeft) {
-          bot.currentTack = 1;
-          bot.lastTackTimeSec = elapsedSeconds;
+    if (def.boia1Turn === 'ccw') {
+      // Curto: anti-horário (↺) -> entra pela direita, passa ao norte, sai pela esquerda em popa.
+      if (!course.boia1PassedNorth) {
+        if (!course.boia1EnteredZone && boat.z < b1.z - 12) {
+          wpX = b1.x + 10;
+          wpZ = b1.z - 8;
+        } else {
+          wpX = b1.x + p.roundingMargin * 0.9;
+          wpZ = b1.z - p.roundingMargin - 2.0;
         }
+      } else {
+        wpX = b1.x - 18;
+        wpZ = b1.z + 18;
       }
-
-      desiredHeading = normalizeAngle(windFrom + bot.currentTack * closeHauledAngle);
-    }
-  } else if (course.nextMark === 'gate') {
-    // --- LEG 2: REACH TO GATE ---
-    if (!course.gateEnteredBetween) {
-      const targetX = COURSE.gateCenter.x + 8;
-      const targetZ = COURSE.gateCenter.z + p.gateOffsetZ;
-      desiredHeading = headingToward(boat.x, boat.z, targetX, targetZ);
     } else {
-      // Clear south of the gate cleanly past gateBottom.
-      const targetX = COURSE.gateCenter.x + p.finishOffsetX * 0.4;
-      const targetZ = COURSE.gateBottom.z + 24;
-      desiredHeading = headingToward(boat.x, boat.z, targetX, targetZ);
+      // Médio & Longo: horário (↻) -> entra pela esquerda/sul, passa ao norte, sai para leste.
+      if (!course.boia1PassedNorth) {
+        if (!course.boia1EnteredZone && boat.z < b1.z - 12) {
+          wpX = b1.x - 10;
+          wpZ = b1.z - 8;
+        } else {
+          wpX = b1.x - p.roundingMargin * 0.9;
+          wpZ = b1.z - p.roundingMargin - 2.0;
+        }
+      } else {
+        wpX = b1.x + 28;
+        wpZ = b1.z - 4;
+      }
+    }
+    desiredHeading = steerUpwindTo(wpX, wpZ, p.preferredSide * 24);
+  } else if (course.nextMark === 'boia_2' && def.boia2) {
+    // --- LEG 2: REACH TO BOIA 2 (CLOCKWISE ↻) ---
+    const b2 = def.boia2;
+    if (!course.boia2PassedEast) {
+      desiredHeading = headingToward(boat.x, boat.z, b2.x + p.roundingMargin + 3, b2.z - p.roundingMargin * 0.4);
+    } else {
+      desiredHeading = headingToward(boat.x, boat.z, b2.x + p.roundingMargin * 0.4, b2.z + 28);
+    }
+  } else if (course.nextMark === 'gate' && def.gateLeft && def.gateRight && def.gateCenter) {
+    // --- LEG 3 (LONGO): DOWNWIND TO GATE -> ROUND LEFT (CW) OR RIGHT (CCW) BUOY ---
+    const pickLeft = p.preferredSide <= 0;
+    const gZ = def.gateCenter.z;
+    if (!course.gatePassedSouth) {
+      const targetX = pickLeft ? def.gateLeft.x + 14 : def.gateRight.x - 14;
+      desiredHeading = headingToward(boat.x, boat.z, targetX, gZ + 12);
+    } else {
+      const roundX = pickLeft ? def.gateLeft.x - p.roundingMargin - 2 : def.gateRight.x + p.roundingMargin + 2;
+      desiredHeading = steerUpwindTo(roundX, gZ - 18, def.gateCenter.x + p.preferredSide * 20);
     }
   } else {
-    // --- LEG 3: DOWNWIND TO FINISH ---
-    const targetX = COURSE.finishCenter.x + p.finishOffsetX;
-    const targetZ = COURSE.finishCenter.z + 24;
-    desiredHeading = headingToward(boat.x, boat.z, targetX, targetZ);
+    // --- FINAL LEG: FINISH ---
+    const targetX = def.finishCenter.x + p.finishOffsetX;
+    if (def.finishCrossDir === 'north') {
+      desiredHeading = steerUpwindTo(targetX, def.finishCenter.z - 22, def.finishCenter.x + p.preferredSide * 20);
+    } else {
+      desiredHeading = headingToward(boat.x, boat.z, targetX, def.finishCenter.z + 24);
+    }
   }
 
   // Apply buoy & boat collision avoidance override, keeping boat out of the no-go zone.
-  const avoidance = computeAvoidanceOffset(boat, allBoats, windFrom);
+  const avoidance = computeAvoidanceOffset(boat, allBoats, windFrom, def.buoys);
   if (Math.abs(avoidance.headingOffsetRad) > 0.01) {
     desiredHeading = normalizeAngle(desiredHeading + avoidance.headingOffsetRad);
     const relAfterAvoid = normalizeAngle(desiredHeading - windFrom);

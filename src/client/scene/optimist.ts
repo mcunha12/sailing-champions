@@ -52,10 +52,10 @@ interface PinnedTelltaleRibbon {
 const DRAFT_M = 0.14;
 const SAIL_LUFF_Z = 0.03;
 const SAIL_FOOT_Y = 0.02;
-const SAIL_WIDTH = 1.85;
-const SAIL_LUFF_H = 2.02;
-const SAIL_PEAK_LIFT = 0.34;
-const SAIL_LEECH_TAPER = 0.16;
+const SAIL_WIDTH = 1.92;
+const SAIL_LUFF_H = 1.68;
+const SAIL_PEAK_LIFT = 0.82;
+const SAIL_LEECH_TAPER = 0.26;
 const TT_SEGMENTS = 6;
 const TT_LENGTH = 0.28;
 const TT_HALF_W = 0.011;
@@ -172,8 +172,10 @@ function instantiateOptimistGlb(
 }
 
 function evalSailBase(zNorm: number, yNorm: number): { y: number; z: number } {
+  // Real Optimist spritsail silhouette: shorter luff along mast + tall angled sprit peak + subtle leech roach.
   const y = SAIL_FOOT_Y + yNorm * SAIL_LUFF_H + yNorm * zNorm * SAIL_PEAK_LIFT;
-  const z = SAIL_LUFF_Z + zNorm * SAIL_WIDTH * (1 - SAIL_LEECH_TAPER * yNorm);
+  const roach = Math.sin(yNorm * Math.PI) * 0.08 * zNorm;
+  const z = SAIL_LUFF_Z + zNorm * SAIL_WIDTH * (1 - SAIL_LEECH_TAPER * yNorm) + roach;
   return { y, z };
 }
 
@@ -297,9 +299,13 @@ export class OptimistBoatMesh {
   private readonly telltales: PinnedTelltaleRibbon[] = [];
   private readonly hullMat: PBRMaterial | null;
   private readonly sailMat: PBRMaterial;
+  private sailTex: Texture;
+  private readonly sceneRef: Scene;
   private glbBoat: AttachedGlbBoat | null = null;
   private readonly ownedMaterials: Material[] = [];
   private readonly ownedTextures: Texture[] = [];
+  private currentSailCode: string;
+  private currentHullColor: string;
 
   // 6-point spring-damper hydrostatic state for natural momentum & inertia on waves.
   private heaveY: number | null = null;
@@ -317,8 +323,13 @@ export class OptimistBoatMesh {
     id: string,
     isHero: boolean,
     accentHex = '#1b4d6e',
-    glbContainer: AssetContainer | null = null
+    glbContainer: AssetContainer | null = null,
+    sailCode?: string,
+    hullColor = '#ffffff'
   ) {
+    this.sceneRef = scene;
+    this.currentSailCode = sailCode ?? (isHero ? 'BRA 4166' : `BRA ${3100 + ((id.charCodeAt(0) * 37 + id.length * 19) % 890)}`);
+    this.currentHullColor = hullColor;
     this.root = new TransformNode(`opti_root_${id}`, scene);
     this.hullGroup = new TransformNode(`opti_hull_${id}`, scene);
     this.hullGroup.parent = this.root;
@@ -366,6 +377,9 @@ export class OptimistBoatMesh {
       this.hullMat = null;
       this.rudderPivot = null;
       this.glbBoat = instantiateOptimistGlb(scene, glbContainer, this.hullGroup, id, mastTopY);
+      if (this.glbBoat.clonedMaterial) {
+        this.glbBoat.clonedMaterial.albedoColor = Color3.FromHexString(this.currentHullColor);
+      }
       this.shadowMeshes.push(...this.glbBoat.meshes);
 
       // Depth-only cockpit water-mask (Group 1) calibrated inside the .glb cockpit walls.
@@ -391,7 +405,7 @@ export class OptimistBoatMesh {
       daggerHandle.parent = this.daggerBlade;
     } else {
       const hullMat = new PBRMaterial(`hullMat_${id}`, scene);
-      hullMat.albedoColor = Color3.FromHexString('#f5f7f9');
+      hullMat.albedoColor = Color3.FromHexString(this.currentHullColor === '#ffffff' ? '#f5f7f9' : this.currentHullColor);
       hullMat.roughness = 0.18;
       hullMat.metallic = 0.03;
       hullMat.backFaceCulling = false;
@@ -653,9 +667,8 @@ export class OptimistBoatMesh {
     this.sailMesh.updateVerticesData(VertexBuffer.PositionKind, pos);
     this.sailMesh.createNormals(true);
 
-    const sailNum = isHero ? 'BRA 412' : `BRA ${300 + (id.charCodeAt(0) % 90)}`;
-    const sailTex = createDacronSailTexture(scene, sailNum);
-    this.ownedTextures.push(sailTex);
+    const sailTex = createDacronSailTexture(scene, this.currentSailCode);
+    this.sailTex = sailTex;
     this.sailMat = new PBRMaterial(`sailMat_${id}`, scene);
     this.sailMat.albedoTexture = sailTex;
     this.sailMat.roughness = 0.50;
@@ -706,6 +719,26 @@ export class OptimistBoatMesh {
     this.root.setEnabled(visible);
   }
 
+  public applyCustomization(sailCode: string, hullColor: string): void {
+    if (sailCode !== this.currentSailCode) {
+      this.currentSailCode = sailCode;
+      const prevTex = this.sailTex;
+      const nextTex = createDacronSailTexture(this.sceneRef, sailCode);
+      this.sailMat.albedoTexture = nextTex;
+      this.sailTex = nextTex;
+      prevTex.dispose();
+    }
+    if (hullColor !== this.currentHullColor) {
+      this.currentHullColor = hullColor;
+      const col = Color3.FromHexString(hullColor);
+      if (this.glbBoat?.clonedMaterial) {
+        this.glbBoat.clonedMaterial.albedoColor = col;
+      } else if (this.hullMat) {
+        this.hullMat.albedoColor = hullColor === '#ffffff' ? Color3.FromHexString('#f5f7f9') : col;
+      }
+    }
+  }
+
   public consumeSlamImpact(): number {
     const val = this.pendingSlamImpact;
     this.pendingSlamImpact = 0;
@@ -741,13 +774,13 @@ export class OptimistBoatMesh {
 
     // Dynamic planing lift when approaching 70%..100% of the day's max speed.
     const planingLift = Math.min(0.08, Math.max(0, (state.speedRatio - 0.55) * 0.14));
-    const targetY = hAvg * 0.74 + hMax * 0.26 - DRAFT_M + planingLift;
+    const targetY = hAvg * 0.55 + hMax * 0.45 - DRAFT_M + 0.045 + planingLift;
 
     if (this.heaveY === null) {
       this.heaveY = targetY;
       this.heaveVel = 0;
     } else {
-      const heaveAcc = (targetY - this.heaveY) * 42.0 - this.heaveVel * 9.5;
+      const heaveAcc = (targetY - this.heaveY) * 78.0 - this.heaveVel * 12.5;
       this.heaveVel += heaveAcc * dt;
       this.heaveY += this.heaveVel * dt;
     }
@@ -951,6 +984,7 @@ export class OptimistBoatMesh {
       this.ownedTextures[i]?.dispose();
     }
     this.ownedTextures.length = 0;
+    this.sailTex.dispose();
     this.root.dispose(false, false);
   }
 }

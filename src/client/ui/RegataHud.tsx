@@ -1,5 +1,5 @@
 import React from 'react';
-import { getTargetPosition } from '../../shared/course.ts';
+import { getTargetLabel as getCourseTargetLabel, getTargetPosition } from '../../shared/course.ts';
 import type { BoatSnapshot, PenaltyReason, RoomStateSnapshot } from '../../shared/protocol.ts';
 import {
   convertBoatSpeed,
@@ -43,24 +43,6 @@ function formatClock(seconds: number): string {
   const mins = Math.floor(safe / 60);
   const secs = Math.floor(safe % 60);
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
-
-function getTargetLabel(nextMark: BoatSnapshot['nextMark'], ocs: boolean): string {
-  if (ocs) return 'Retornar à largada';
-  switch (nextMark) {
-    case 'start':
-      return 'Largada';
-    case 'boia_1':
-      return 'Boia 1';
-    case 'gate':
-      return 'Gate';
-    case 'finish':
-      return 'Chegada';
-    case 'done':
-      return 'Finalizado';
-    default:
-      return 'Regata';
-  }
 }
 
 function getWindTierClass(windKts: number): string {
@@ -121,11 +103,11 @@ export const RegataHud: React.FC<RegataHudProps> = ({
   const daggerNotch = myBoat?.daggerNotch ?? 4;
 
   const isOcs = Boolean(myBoat?.ocs);
-  const targetLabel = getTargetLabel(myBoat?.nextMark ?? 'start', isOcs);
+  const targetLabel = getCourseTargetLabel(myBoat?.nextMark ?? 'start', isOcs, roomState.courseId);
 
   let arrowDeg = 0;
   if (myBoat) {
-    const target = getTargetPosition(myBoat.nextMark, myBoat.ocs);
+    const target = getTargetPosition(myBoat.nextMark, myBoat.ocs, roomState.courseId);
     const bearingWorld = Math.atan2(target.x - myBoat.x, -(target.z - myBoat.z));
     arrowDeg = ((bearingWorld - myBoat.heading) * 180) / Math.PI;
   }

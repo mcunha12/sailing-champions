@@ -2,9 +2,11 @@ import Peer, { type DataConnection } from 'peerjs';
 import {
   ClientMessageSchema,
   MAX_PLAYERS,
+  type BoatCustomization,
   type BoatInput,
   type ClientBoatPose,
   type ClientMessage,
+  type CourseId,
   type RoomStateSnapshot,
   type ServerMessage
 } from '../../shared/protocol.ts';
@@ -52,11 +54,11 @@ export class WebRtcRoomTransport {
 
   send(msg: ClientMessage): void {
     if (msg.type === 'create_room') {
-      this.startAsHost(msg.nick);
+      this.startAsHost(msg.nick, msg.courseId ?? 'medio', msg.customization);
       return;
     }
     if (msg.type === 'join_room') {
-      this.joinAsGuest(msg.code.trim().toUpperCase(), msg.nick);
+      this.joinAsGuest(msg.code.trim().toUpperCase(), msg.nick, msg.customization);
       return;
     }
     if (msg.type === 'leave_room') {
@@ -117,10 +119,14 @@ export class WebRtcRoomTransport {
     this.leave();
   }
 
-  private startAsHost(nick: string): void {
+  private startAsHost(
+    nick: string,
+    courseId: CourseId = 'medio',
+    customization?: BoatCustomization
+  ): void {
     this.leave();
     const rm = new RoomManager();
-    const res = rm.createRoom(nick);
+    const res = rm.createRoom(nick, Date.now(), courseId, customization);
     if (!res.ok) {
       this.callbacks.onError(res.code, res.message);
       return;
@@ -253,7 +259,10 @@ export class WebRtcRoomTransport {
 
   private handleHostLocalAction(msg: ClientMessage): void {
     if (!this.manager || !this.localPlayerId) return;
-    if (msg.type === 'toggle_ready') {
+    if (msg.type === 'set_course') {
+      const res = this.manager.setCourse(this.localPlayerId, msg.courseId);
+      if (res) this.emitStateToAll(res.state);
+    } else if (msg.type === 'toggle_ready') {
       const res = this.manager.toggleReady(this.localPlayerId);
       if (res) this.emitStateToAll(res.state);
     } else if (msg.type === 'force_init') {
@@ -265,7 +274,7 @@ export class WebRtcRoomTransport {
     }
   }
 
-  private joinAsGuest(code: string, nick: string): void {
+  private joinAsGuest(code: string, nick: string, customization?: BoatCustomization): void {
     this.leave();
     this.isHost = false;
     this.roomCode = code;
@@ -275,7 +284,7 @@ export class WebRtcRoomTransport {
 
     peer.on('open', () => {
       const conn = peer.connect(`${PEER_PREFIX}${code}`, { reliable: true });
-      this.attachGuestConnection(conn, { type: 'join_room', nick, code });
+      this.attachGuestConnection(conn, { type: 'join_room', nick, code, customization });
     });
 
     peer.on('error', (err) => {

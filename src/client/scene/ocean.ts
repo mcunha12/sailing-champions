@@ -18,7 +18,7 @@ import {
   Vector4,
   VertexBuffer
 } from '@babylonjs/core';
-import { COURSE_BUOYS } from '../../shared/course.ts';
+import { COURSE_BUOYS, type BuoyDef } from '../../shared/course.ts';
 import { createProceduralWaterTextures } from './waterTextures.ts';
 
 const OCEAN_VERT = /* glsl */ `
@@ -83,53 +83,53 @@ const OCEAN_VERT = /* glsl */ `
     slope = vec2(0.0);
     crestEnergy = 0.0;
 
-    // Wave 1: dir=(0.28, 0.96), amp=0.19, wl=30.0, speed=1.04
+    // Wave 1: dir=(0.22, 0.975), amp=0.068, wl=11.5, speed=1.25
     {
-      vec2 d = vec2(0.28, 0.96);
-      float k = 6.283185307 / 30.0;
-      float omega = sqrt(9.81 * k) * 1.04;
-      float p = dot(d, xz) * k - t * omega;
-      float s = sin(p);
-      float c = cos(p);
-      h += 0.19 * s;
-      slope += d * (0.19 * k * c);
-      crestEnergy += pow(max(0.0, s), 1.8) * 0.44;
-    }
-    // Wave 2: dir=(-0.45, 0.89), amp=0.12, wl=19.0, speed=1.16
-    {
-      vec2 d = vec2(-0.45, 0.89);
-      float k = 6.283185307 / 19.0;
-      float omega = sqrt(9.81 * k) * 1.16;
-      float p = dot(d, xz) * k - t * omega;
-      float s = sin(p);
-      float c = cos(p);
-      h += 0.12 * s;
-      slope += d * (0.12 * k * c);
-      crestEnergy += pow(max(0.0, s), 1.8) * 0.34;
-    }
-    // Wave 3: dir=(0.72, 0.69), amp=0.065, wl=11.5, speed=1.30
-    {
-      vec2 d = vec2(0.72, 0.69);
+      vec2 d = vec2(0.22, 0.975);
       float k = 6.283185307 / 11.5;
-      float omega = sqrt(9.81 * k) * 1.30;
+      float omega = sqrt(9.81 * k) * 1.25;
       float p = dot(d, xz) * k - t * omega;
       float s = sin(p);
       float c = cos(p);
-      h += 0.065 * s;
-      slope += d * (0.065 * k * c);
-      crestEnergy += pow(max(0.0, s), 1.7) * 0.24;
+      h += 0.068 * s;
+      slope += d * (0.068 * k * c);
+      crestEnergy += pow(max(0.0, s), 1.7) * 0.42;
     }
-    // Wave 4: dir=(-0.82, 0.57), amp=0.035, wl=6.8, speed=1.48
+    // Wave 2: dir=(-0.38, 0.925), amp=0.048, wl=7.4, speed=1.38
     {
-      vec2 d = vec2(-0.82, 0.57);
-      float k = 6.283185307 / 6.8;
-      float omega = sqrt(9.81 * k) * 1.48;
+      vec2 d = vec2(-0.38, 0.925);
+      float k = 6.283185307 / 7.4;
+      float omega = sqrt(9.81 * k) * 1.38;
       float p = dot(d, xz) * k - t * omega;
       float s = sin(p);
       float c = cos(p);
-      h += 0.035 * s;
-      slope += d * (0.035 * k * c);
-      crestEnergy += pow(max(0.0, s), 1.6) * 0.16;
+      h += 0.048 * s;
+      slope += d * (0.048 * k * c);
+      crestEnergy += pow(max(0.0, s), 1.7) * 0.34;
+    }
+    // Wave 3: dir=(0.64, 0.768), amp=0.032, wl=4.8, speed=1.55
+    {
+      vec2 d = vec2(0.64, 0.768);
+      float k = 6.283185307 / 4.8;
+      float omega = sqrt(9.81 * k) * 1.55;
+      float p = dot(d, xz) * k - t * omega;
+      float s = sin(p);
+      float c = cos(p);
+      h += 0.032 * s;
+      slope += d * (0.032 * k * c);
+      crestEnergy += pow(max(0.0, s), 1.6) * 0.26;
+    }
+    // Wave 4: dir=(-0.76, 0.650), amp=0.022, wl=3.1, speed=1.72
+    {
+      vec2 d = vec2(-0.76, 0.650);
+      float k = 6.283185307 / 3.1;
+      float omega = sqrt(9.81 * k) * 1.72;
+      float p = dot(d, xz) * k - t * omega;
+      float s = sin(p);
+      float c = cos(p);
+      h += 0.022 * s;
+      slope += d * (0.022 * k * c);
+      crestEnergy += pow(max(0.0, s), 1.6) * 0.20;
     }
   }
 
@@ -142,19 +142,19 @@ const OCEAN_VERT = /* glsl */ `
     float crestEnergy;
     evalBaseWaves(wp.xz, uTime, h, slope, crestEnergy);
 
-    // Oscilações e picos orgânicos 3D (Simplex 2D -> sem linhas retas nem quadriculado!)
+    // Micro-ondulação picadinha orgânica (sem barriga oceânica e 100% zerada sob o casco para flutuação exata)
     float distBoat = length(wp.xz - uBoatPos.xz);
-    float boatSafeMask = smoothstep(1.8, 5.5, distBoat);
-    float swellFade = (1.0 - smoothstep(120.0, 480.0, distToCam)) * (0.28 + 0.72 * boatSafeMask);
+    float boatSafeMask = smoothstep(2.5, 6.5, distBoat);
+    float chopFade = (1.0 - smoothstep(90.0, 360.0, distToCam)) * boatSafeMask;
 
-    float sn1 = snoise(wp.xz * 0.072 + vec2(uTime * 0.18, -uTime * 0.26));
-    float sn2 = snoise(wp.xz * 0.145 + vec2(-uTime * 0.24, -uTime * 0.15));
-    float peak1 = (pow(sn1 * 0.5 + 0.5, 1.65) - 0.36) * 0.34;
-    float peak2 = (pow(sn2 * 0.5 + 0.5, 1.85) - 0.34) * 0.16;
-    float organicH = (peak1 + peak2) * swellFade;
+    float sn1 = snoise(wp.xz * 0.22 + vec2(uTime * 0.34, -uTime * 0.52));
+    float sn2 = snoise(wp.xz * 0.42 + vec2(-uTime * 0.46, -uTime * 0.32));
+    float chop1 = (pow(sn1 * 0.5 + 0.5, 1.75) - 0.35) * 0.055;
+    float chop2 = (pow(sn2 * 0.5 + 0.5, 1.85) - 0.35) * 0.032;
+    float organicH = (chop1 + chop2) * chopFade;
 
     h += organicH;
-    crestEnergy += max(0.0, organicH) * 1.45;
+    crestEnergy += max(0.0, organicH) * 2.4;
 
     // Reação 3D da água ao casco (amostragem em controle de fluxo uniforme para WebGPU/WGSL)
     vec2 wakeUv = (wp.xz - uWakeOrigin) / uWakeSize;
@@ -271,32 +271,32 @@ const OCEAN_FRAG = /* glsl */ `
 
     sampleRotatedWaveLayer(
       vWorldPos.xz,
-      0.058,
+      0.088,
       0.19,
-      vec2(uTime * 0.022, -uTime * 0.031) + wDir * uTime * 0.018,
+      vec2(uTime * 0.032, -uTime * 0.044) + wDir * uTime * 0.030,
       s1,
       h1
     );
 
     sampleRotatedWaveLayer(
       vWorldPos.xz,
-      0.108,
+      0.172,
       0.86,
-      vec2(-uTime * 0.034, uTime * 0.026) + wPerp * uTime * 0.014,
+      vec2(-uTime * 0.048, uTime * 0.036) + wPerp * uTime * 0.022,
       s2,
       h2
     );
 
     sampleRotatedWaveLayer(
       vWorldPos.xz,
-      0.228,
+      0.345,
       2.11,
-      vec2(uTime * 0.048, uTime * 0.041),
+      vec2(uTime * 0.068, uTime * 0.056) + wDir * uTime * 0.024,
       s3,
       h3
     );
 
-    vec2 detailSlope = (s1 * 0.56 + s2 * 0.44) * detailFar + s3 * 0.30 * detailNear;
+    vec2 detailSlope = (s1 * 0.54 + s2 * 0.48) * detailFar + s3 * 0.36 * detailNear;
     float ripplePeak = clamp(h1 * 0.46 + h2 * 0.36 + h3 * 0.18, 0.0, 1.0);
 
     // --- RASTRO PERSISTENTE (amostragem em controle de fluxo uniforme para WebGPU/WGSL) ---
@@ -620,6 +620,7 @@ export function createMediterraneanEnvironmentTexture(
 export interface OceanEnvironment {
   sunLight: DirectionalLight;
   setWakeTexture: (tex: DynamicTexture) => void;
+  setCourseBuoys: (buoys: readonly BuoyDef[]) => void;
   update: (
     timeSeconds: number,
     focusX: number,
@@ -767,12 +768,15 @@ export function createOceanEnvironment(scene: Scene): OceanEnvironment {
   oceanMat.setFloat('uBoatSpeed', 0);
 
   const maxBuoys = 8;
-  for (let i = 0; i < maxBuoys; i++) {
-    const b = COURSE_BUOYS[i];
-    const vec = b ? new Vector4(b.x, b.z, b.radius, i * 1.37) : new Vector4(99999, 99999, 0.5, 0);
-    oceanMat.setVector4(`uBuoy${i}`, vec);
-  }
-  oceanMat.setFloat('uBuoyCount', Math.min(COURSE_BUOYS.length, maxBuoys));
+  const applyCourseBuoys = (buoys: readonly BuoyDef[]) => {
+    for (let i = 0; i < maxBuoys; i++) {
+      const b = buoys[i];
+      const vec = b ? new Vector4(b.x, b.z, b.radius, i * 1.37) : new Vector4(99999, 99999, 0.5, 0);
+      oceanMat.setVector4(`uBuoy${i}`, vec);
+    }
+    oceanMat.setFloat('uBuoyCount', Math.min(buoys.length, maxBuoys));
+  };
+  applyCourseBuoys(COURSE_BUOYS);
   oceanMesh.material = oceanMat;
 
   const hills = createCoastalHills(scene);
@@ -782,6 +786,9 @@ export function createOceanEnvironment(scene: Scene): OceanEnvironment {
     sunLight,
     setWakeTexture(tex: DynamicTexture) {
       oceanMat.setTexture('uWakeTex', tex);
+    },
+    setCourseBuoys(buoys: readonly BuoyDef[]) {
+      applyCourseBuoys(buoys);
     },
     update(
       timeSeconds,

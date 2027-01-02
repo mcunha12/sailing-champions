@@ -56,12 +56,33 @@ export const ClientBoatPoseSchema = z.object({
 
 export type ClientBoatPose = z.infer<typeof ClientBoatPoseSchema>;
 
+export const CourseIdSchema = z.enum(['curto', 'medio', 'longo']);
+export type CourseId = z.infer<typeof CourseIdSchema>;
+
+export const BoatCustomizationSchema = z.object({
+  sailLetters: z.string().trim().toUpperCase().regex(/^[A-Z]{2,3}$/).default('BRA'),
+  sailNumber: z.string().trim().regex(/^\d{1,4}$/).default('4166'),
+  hullColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).default('#ffffff')
+});
+export type BoatCustomization = z.infer<typeof BoatCustomizationSchema>;
+
 export const ClientMessageSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('create_room'), nick: z.string() }),
-  z.object({ type: z.literal('join_room'), nick: z.string(), code: z.string() }),
+  z.object({
+    type: z.literal('create_room'),
+    nick: z.string(),
+    courseId: CourseIdSchema.optional(),
+    customization: BoatCustomizationSchema.optional()
+  }),
+  z.object({
+    type: z.literal('join_room'),
+    nick: z.string(),
+    code: z.string(),
+    customization: BoatCustomizationSchema.optional()
+  }),
   z.object({ type: z.literal('reconnect'), code: z.string(), playerId: z.string() }),
   z.object({ type: z.literal('list_rooms') }),
   z.object({ type: z.literal('ping'), clientSentMs: z.number().finite() }),
+  z.object({ type: z.literal('set_course'), courseId: CourseIdSchema }),
   z.object({ type: z.literal('toggle_ready') }),
   z.object({ type: z.literal('force_init') }),
   z.object({ type: z.literal('input'), input: BoatInputSchema }),
@@ -74,7 +95,7 @@ export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 
 export type RoomPhase = 'lobby' | 'pre_start' | 'racing' | 'finished';
 
-export type MarkId = 'start' | 'boia_1' | 'gate' | 'finish' | 'done';
+export type MarkId = 'start' | 'boia_1' | 'boia_2' | 'gate' | 'finish' | 'done';
 
 export type PenaltyReason = 'ocs' | 'buoy' | 'collision';
 
@@ -95,6 +116,7 @@ export interface PublicRoomSummary {
   playerCount: number;
   maxPlayers: number;
   phase: RoomPhase;
+  courseId?: CourseId;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -102,6 +124,8 @@ export interface PublicRoomSummary {
 export interface BoatSnapshot {
   id: string;
   nick: string;
+  sailCode?: string;
+  hullColor?: string;
   x: number;
   z: number;
   vx?: number;
@@ -156,6 +180,7 @@ export interface PenaltyEvent {
 
 export interface RoomStateSnapshot {
   code: string;
+  courseId: CourseId;
   phase: RoomPhase;
   hostId: string;
   raceIndex: number;

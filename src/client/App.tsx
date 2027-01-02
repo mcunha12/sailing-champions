@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { PenaltyReason, PublicRoomSummary, RoomStateSnapshot } from '../shared/protocol.ts';
+import type { CourseId, PenaltyReason, PublicRoomSummary, RoomStateSnapshot } from '../shared/protocol.ts';
 import { GameNetClient, type ConnectionStatus } from './net/client.ts';
 import { SceneEngine } from './scene/SceneEngine.ts';
 import { Entrada } from './ui/Entrada.tsx';
@@ -8,7 +8,14 @@ import { RegataHud, type ActiveKeyIndicators } from './ui/RegataHud.tsx';
 import { Resultado } from './ui/Resultado.tsx';
 import { SettingsModal } from './ui/SettingsModal.tsx';
 import { OnboardingModal } from './ui/OnboardingModal.tsx';
-import { loadSettings, saveSettings, type GameSettings } from './settings.ts';
+import {
+  loadBoatCustomization,
+  loadSettings,
+  saveBoatCustomization,
+  saveSettings,
+  type BoatCustomizationPrefs,
+  type GameSettings
+} from './settings.ts';
 import { useFullscreen } from './utils/fullscreen.ts';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -39,8 +46,10 @@ export function App() {
   const [menuPingMs, setMenuPingMs] = useState<number | null>(null);
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
+  const [selectedCourse, setSelectedCourse] = useState<CourseId>('medio');
+  const [boatCustom, setBoatCustom] = useState<BoatCustomizationPrefs>(() => loadBoatCustomization());
   const [pendingEntry, setPendingEntry] = useState<
-    { kind: 'create'; nick: string } | { kind: 'join'; nick: string; code: string } | null
+    { kind: 'create'; nick: string; courseId: CourseId } | { kind: 'join'; nick: string; code: string } | null
   >(null);
   const fullscreen = useFullscreen();
 
@@ -173,6 +182,22 @@ export function App() {
     setSettings(next);
     saveSettings(next);
   }, []);
+
+  const handleCoursePreview = useCallback((courseId: CourseId) => {
+    setSelectedCourse(courseId);
+    engineRef.current?.setPreviewCourse(courseId);
+  }, []);
+
+  const handleBoatCustomChange = useCallback((next: BoatCustomizationPrefs) => {
+    setBoatCustom(next);
+    saveBoatCustomization(next);
+  }, []);
+
+  useEffect(() => {
+    const letters = boatCustom.sailLetters.length >= 2 ? boatCustom.sailLetters : 'BRA';
+    const num = boatCustom.sailNumber.length >= 1 ? boatCustom.sailNumber : '4166';
+    engineRef.current?.setIdleBoatCustomization(`${letters} ${num}`, boatCustom.hullColor);
+  }, [boatCustom]);
 
   const refreshPublicRooms = useCallback(async () => {
     const client = netRef.current;
@@ -344,10 +369,14 @@ export function App() {
           publicRooms={publicRooms}
           pingMs={menuPingMs}
           loadingRooms={loadingRooms}
+          selectedCourse={selectedCourse}
+          boatCustom={boatCustom}
+          onSelectCourse={handleCoursePreview}
+          onChangeBoatCustom={handleBoatCustomChange}
           onRefreshRooms={() => void refreshPublicRooms()}
-          onCreateRoom={(nick) => {
+          onCreateRoom={(nick, courseId) => {
             engineRef.current?.unlockAudio();
-            setPendingEntry({ kind: 'create', nick });
+            setPendingEntry({ kind: 'create', nick, courseId });
           }}
           onJoinRoom={(nick, code) => {
             engineRef.current?.unlockAudio();
@@ -361,6 +390,9 @@ export function App() {
           playerId={playerId}
           hostTransferredNotice={hostTransferredNotice}
           isDesktop={isDesktop}
+          onSelectCourse={(courseId) => {
+            netRef.current?.send({ type: 'set_course', courseId });
+          }}
           onToggleReady={() => {
             engineRef.current?.unlockAudio();
             netRef.current?.send({ type: 'toggle_ready' });
@@ -454,10 +486,25 @@ export function App() {
           const action = pendingEntry;
           setPendingEntry(null);
           engineRef.current?.unlockAudio();
+          const normalizedCustom = {
+            sailLetters: boatCustom.sailLetters.length >= 2 ? boatCustom.sailLetters : 'BRA',
+            sailNumber: boatCustom.sailNumber.length >= 1 ? boatCustom.sailNumber : '4166',
+            hullColor: boatCustom.hullColor
+          };
           if (action.kind === 'create') {
-            netRef.current?.send({ type: 'create_room', nick: action.nick });
+            netRef.current?.send({
+              type: 'create_room',
+              nick: action.nick,
+              courseId: action.courseId,
+              customization: normalizedCustom
+            });
           } else {
-            netRef.current?.send({ type: 'join_room', nick: action.nick, code: action.code });
+            netRef.current?.send({
+              type: 'join_room',
+              nick: action.nick,
+              code: action.code,
+              customization: normalizedCustom
+            });
           }
         }}
       />

@@ -7,12 +7,13 @@ export interface WaveComponent {
   speed: number;
 }
 
-// Calmer, realistic coastal swells synced 1:1 between physics and ocean GLSL shader.
+// Crisp coastal wind-chop waves (shorter, smaller, faster — no deep ocean swells)
+// synced 1:1 between physics and ocean GLSL shader.
 export const OCEAN_WAVES: readonly WaveComponent[] = [
-  { dirX: 0.28, dirZ: 0.96, amplitude: 0.19, wavelength: 30.0, steepness: 0.30, speed: 1.04 },
-  { dirX: -0.45, dirZ: 0.89, amplitude: 0.12, wavelength: 19.0, steepness: 0.24, speed: 1.16 },
-  { dirX: 0.72, dirZ: 0.69, amplitude: 0.065, wavelength: 11.5, steepness: 0.18, speed: 1.30 },
-  { dirX: -0.82, dirZ: 0.57, amplitude: 0.035, wavelength: 6.8, steepness: 0.14, speed: 1.48 }
+  { dirX: 0.22, dirZ: 0.975, amplitude: 0.068, wavelength: 11.5, steepness: 0.26, speed: 1.25 },
+  { dirX: -0.38, dirZ: 0.925, amplitude: 0.048, wavelength: 7.4, steepness: 0.24, speed: 1.38 },
+  { dirX: 0.64, dirZ: 0.768, amplitude: 0.032, wavelength: 4.8, steepness: 0.22, speed: 1.55 },
+  { dirX: -0.76, dirZ: 0.650, amplitude: 0.022, wavelength: 3.1, steepness: 0.18, speed: 1.72 }
 ];
 
 export interface WaveSample {

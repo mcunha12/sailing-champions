@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { MAX_PLAYERS, type RoomStateSnapshot } from '../../shared/protocol.ts';
+import { MAX_PLAYERS, type CourseId, type RoomStateSnapshot } from '../../shared/protocol.ts';
+import { CourseSelector } from './CourseSelector.tsx';
 
 interface SalaEsperaProps {
   state: RoomStateSnapshot;
   playerId: string;
   hostTransferredNotice: boolean;
   isDesktop: boolean;
+  onSelectCourse: (courseId: CourseId) => void;
   onToggleReady: () => void;
   onForceInit: () => void;
   onLeave: () => void;
@@ -16,6 +18,7 @@ export function SalaEspera({
   playerId,
   hostTransferredNotice,
   isDesktop,
+  onSelectCourse,
   onToggleReady,
   onForceInit,
   onLeave
@@ -86,7 +89,16 @@ export function SalaEspera({
           )}
         </div>
 
-        <div style={{ flex: 1, minHeight: 120, maxHeight: isDesktop ? 320 : 150, overflowY: 'auto', padding: '8px 12px' }}>
+        <div style={{ padding: '10px 16px 6px', borderBottom: '1px solid rgba(255, 255, 255, 0.10)' }}>
+          <CourseSelector
+            value={state.courseId}
+            onChange={isHost ? onSelectCourse : undefined}
+            readOnly={!isHost}
+            compact
+          />
+        </div>
+
+        <div style={{ flex: 1, minHeight: 80, maxHeight: isDesktop ? 210 : 110, overflowY: 'auto', padding: '8px 12px' }}>
           {state.players.map((p) => {
             const isMe = p.id === playerId;
             return (
@@ -119,7 +131,7 @@ export function SalaEspera({
         <div style={{ padding: '14px 20px 18px', borderTop: '1px solid rgba(255, 255, 255, 0.14)', display: 'flex', flexDirection: 'column', gap: 10 }}>
           {isDesktop && (
             <div style={{ fontSize: 12, color: '#c4d5e2', textAlign: 'center' }}>
-              ← → Leme · ↑ ↓ Vela · Q E Bolina · A D S Câmera
+              ← → Leme · ↑ ↓ Vela · E Q Bolina · Arraste Câmera
             </div>
           )}
 

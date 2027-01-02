@@ -147,10 +147,9 @@ export class WindSockIndicator {
 
     this.sockPivot.position.set(ox, sockWaveY - centerWaveY + 0.42, oz);
 
-    // Rotate so local +Z (the open bocal mouth) points strictly INWARD toward the boat center (0, 0),
-    // and local -Z (tail) extends radially outward along the wind-origin ray.
-    // In right-handed coords, rotating local +Z by -windFromRad around Y yields (-sin(windFromRad), 0, +cos(windFromRad)) = inward!
-    this.sockPivot.rotation.set(0, -windFromRad, 0);
+    // Rotate so local +Z (open bocal mouth) faces OUTWARD into the incoming wind,
+    // and local -Z (closed tail) streams INWARD toward the boat in the direction the wind pushes.
+    this.sockPivot.rotation.set(0, -windFromRad + Math.PI, 0);
 
     // Animate lively fabric ripple & slight wind droop/lift based on wind speed in knots.
     const windNorm = Math.max(0.2, Math.min(1.4, windSpeedKts / 12));

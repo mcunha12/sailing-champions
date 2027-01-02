@@ -10,7 +10,8 @@ import {
   Vector3,
   WebGPUEngine
 } from '@babylonjs/core';
-import type { BoatInput, BoatSnapshot, ClientBoatPose, RoomStateSnapshot } from '../../shared/protocol.ts';
+import type { BoatInput, BoatSnapshot, ClientBoatPose, CourseId, RoomStateSnapshot } from '../../shared/protocol.ts';
+import { getCourseDefinition } from '../../shared/course.ts';
 import {
   computeWindShadowFactor,
   createBoatPhysics,
@@ -79,6 +80,8 @@ export class SceneEngine {
   private latestState: RoomStateSnapshot | null = null;
   private isLiveRace = false;
   private settings: GameSettings = getDefaultSettings();
+  private idleSailCode = 'BRA 4166';
+  private idleHullColor = '#ffffff';
 
   // Client-sided physics for own boat (0ms input lag) synced with raceStartEpochMs + NTP clock offset.
   private localInput: BoatInput = { steer: 0, sheet: 0, daggerDelta: 0 };
@@ -151,7 +154,15 @@ export class SceneEngine {
       this.optimistGlbContainer = null;
       return;
     }
-    this.idleBoat = new OptimistBoatMesh(scene, 'idle', true, '#1b4d6e', this.optimistGlbContainer);
+    this.idleBoat = new OptimistBoatMesh(
+      scene,
+      'idle',
+      true,
+      '#1b4d6e',
+      this.optimistGlbContainer,
+      this.idleSailCode,
+      this.idleHullColor
+    );
 
     // Real PCF soft shadow map from sunlight onto Optimist cockpit, floorboards & hull (NotSlopexe Ep. 4/8).
     const sg = new ShadowGenerator(1024, this.ocean.sunLight);
@@ -257,6 +268,17 @@ export class SceneEngine {
     this.onLocalBoatPose = cb;
   }
 
+  public setPreviewCourse(courseId: CourseId): void {
+    this.markers?.setCourse(courseId);
+    this.ocean?.setCourseBuoys(getCourseDefinition(courseId).buoys);
+  }
+
+  public setIdleBoatCustomization(sailCode: string, hullColor: string): void {
+    this.idleSailCode = sailCode;
+    this.idleHullColor = hullColor;
+    this.idleBoat?.applyCustomization(sailCode, hullColor);
+  }
+
   syncRoomState(state: RoomStateSnapshot | null, playerId: string | null): void {
     this.latestState = state;
     this.heroId = playerId;
@@ -264,6 +286,11 @@ export class SceneEngine {
     this.isLiveRace = racingOrStart;
 
     if (!this.scene || !this.idleBoat) return;
+
+    if (state?.courseId) {
+      this.markers?.setCourse(state.courseId);
+      this.ocean?.setCourseBuoys(getCourseDefinition(state.courseId).buoys);
+    }
 
     this.idleBoat.setVisible(!racingOrStart);
 
@@ -319,7 +346,15 @@ export class SceneEngine {
       } else {
         const isHero = b.id === playerId;
         const accent = RIVAL_ACCENTS[idx % RIVAL_ACCENTS.length] ?? '#2c6e8f';
-        const mesh = new OptimistBoatMesh(this.scene!, b.id, isHero, accent, this.optimistGlbContainer);
+        const mesh = new OptimistBoatMesh(
+          this.scene!,
+          b.id,
+          isHero,
+          accent,
+          this.optimistGlbContainer,
+          b.sailCode,
+          b.hullColor ?? '#ffffff'
+        );
         if (this.shadowGenerator) {
           for (const m of mesh.shadowMeshes) {
             this.shadowGenerator.addShadowCaster(m, true);
@@ -463,7 +498,8 @@ export class SceneEngine {
           stepBoatPhysics(this.localHeroPhysics, subIn, subDt, syncedRaceTime + s * subDt, windSeed, shadow);
         }
         // Static buoy collision locally so the boat never passes through buoys while sailing client-sided.
-        resolveCollisions([this.localHeroPhysics], this.localBuoyCooldowns, Date.now(), windDirRad);
+        const courseBuoys = getCourseDefinition(this.latestState?.courseId ?? 'medio').buoys;
+        resolveCollisions([this.localHeroPhysics], this.localBuoyCooldowns, Date.now(), windDirRad, courseBuoys);
 
         this.poseSendAccum += dt;
         if (this.poseSendAccum >= 0.066 && this.onLocalBoatPose) {

@@ -58,12 +58,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         <div className="sc-modal-body">
           <div className="sc-setting-row">
-            <div className="sc-setting-info">
-              <span className="sc-setting-label">Unidade de Velocidade e Vento</span>
-              <span className="sc-setting-desc">
-                Nós (KN) é o padrão da vela; a unidade secundária aparece menor no velocímetro.
-              </span>
-            </div>
+            <span className="sc-setting-label">Unidade de velocidade</span>
             <div className="sc-segmented">
               <button
                 type="button"
@@ -83,12 +78,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           <div className="sc-setting-row">
-            <div className="sc-setting-info">
-              <span className="sc-setting-label">Qualidade Gráfica</span>
-              <span className="sc-setting-desc">
-                Escala nitidez (DPR), rastro fluido da água, sombras e bloom (Alto para PC, Equilibrado para celular flagship).
-              </span>
-            </div>
+            <span className="sc-setting-label">Qualidade gráfica</span>
             <div className="sc-segmented">
               <button
                 type="button"
@@ -115,12 +105,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           <div className="sc-setting-row">
-            <div className="sc-setting-info">
-              <span className="sc-setting-label">Vibração da Câmera (Shake)</span>
-              <span className="sc-setting-desc">
-                Sensação de impacto da proa nas ondas e curvas rápidas.
-              </span>
-            </div>
+            <span className="sc-setting-label">Vibração da câmera</span>
             <div className="sc-segmented">
               <button
                 type="button"

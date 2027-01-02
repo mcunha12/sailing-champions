@@ -6,9 +6,11 @@ import {
   RECONNECT_WINDOW_MS,
   RoomCodeSchema,
   START_PROCEDURE_SECONDS,
+  type BoatCustomization,
   type BoatInput,
   type BoatSnapshot,
   type ClientBoatPose,
+  type CourseId,
   type LobbyPlayer,
   type PenaltyEvent,
   type PublicRoomSummary,
@@ -19,6 +21,7 @@ import {
 import {
   computeCourseProgress,
   createInitialCourseState,
+  getCourseDefinition,
   updateCourseProgress,
   type CourseState
 } from '../shared/course.ts';
@@ -42,6 +45,8 @@ const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 interface PlayerRecord {
   id: string;
   nick: string;
+  sailCode: string;
+  hullColor: string;
   isBot: boolean;
   botState: BotRuntimeState | null;
   ready: boolean;
@@ -62,6 +67,7 @@ interface PlayerRecord {
 
 interface RoomRecord {
   code: string;
+  courseId: CourseId;
   phase: RoomPhase;
   hostId: string;
   raceIndex: number;
@@ -135,7 +141,12 @@ export class RoomManager {
   private readonly rooms = new Map<string, RoomRecord>();
   private readonly playerRoom = new Map<string, string>();
 
-  createRoom(rawNick: string, nowMs = Date.now()): RoomActionOk<{ playerId: string; code: string; state: RoomStateSnapshot }> | RoomActionError {
+  createRoom(
+    rawNick: string,
+    nowMs = Date.now(),
+    courseId: CourseId = 'medio',
+    customization?: BoatCustomization
+  ): RoomActionOk<{ playerId: string; code: string; state: RoomStateSnapshot }> | RoomActionError {
     const parsed = NickSchema.safeParse(rawNick);
     if (!parsed.success) {
       return { ok: false, code: 'nick_invalido', message: 'Use de 2 a 16 caracteres' };
@@ -143,10 +154,11 @@ export class RoomManager {
 
     const code = generateRoomCode(new Set(this.rooms.keys()));
     const playerId = randomUuid();
-    const player = this.createPlayerRecord(playerId, parsed.data, 0, 1, nowMs);
+    const player = this.createPlayerRecord(playerId, parsed.data, 0, 1, nowMs, customization);
 
     const room: RoomRecord = {
       code,
+      courseId,
       phase: 'lobby',
       hostId: playerId,
       raceIndex: 1,
@@ -166,7 +178,12 @@ export class RoomManager {
     return { ok: true, playerId, code, state: this.buildSnapshot(room) };
   }
 
-  joinRoom(rawCode: string, rawNick: string, nowMs = Date.now()): RoomActionOk<{ playerId: string; code: string; state: RoomStateSnapshot }> | RoomActionError {
+  joinRoom(
+    rawCode: string,
+    rawNick: string,
+    nowMs = Date.now(),
+    customization?: BoatCustomization
+  ): RoomActionOk<{ playerId: string; code: string; state: RoomStateSnapshot }> | RoomActionError {
     const nickParsed = NickSchema.safeParse(rawNick);
     if (!nickParsed.success) {
       return { ok: false, code: 'nick_invalido', message: 'Use de 2 a 16 caracteres' };
@@ -189,7 +206,14 @@ export class RoomManager {
 
     const playerId = randomUuid();
     const uniqueNick = makeUniqueNick(nickParsed.data, room.players);
-    const player = this.createPlayerRecord(playerId, uniqueNick, room.players.length, room.players.length + 1, nowMs);
+    const player = this.createPlayerRecord(
+      playerId,
+      uniqueNick,
+      room.players.length,
+      room.players.length + 1,
+      nowMs,
+      customization
+    );
     room.players.push(player);
     this.playerRoom.set(playerId, room.code);
 
@@ -217,6 +241,13 @@ export class RoomManager {
     player.physics.ghost = true;
     this.playerRoom.set(playerId, room.code);
     return { ok: true, code: room.code, state: this.buildSnapshot(room) };
+  }
+
+  setCourse(playerId: string, courseId: CourseId): { roomCode: string; state: RoomStateSnapshot } | null {
+    const room = this.getRoomByPlayer(playerId);
+    if (!room || room.phase !== 'lobby' || room.hostId !== playerId) return null;
+    room.courseId = courseId;
+    return { roomCode: room.code, state: this.buildSnapshot(room) };
   }
 
   toggleReady(playerId: string): { roomCode: string; state: RoomStateSnapshot } | null {
@@ -359,7 +390,8 @@ export class RoomManager {
           isRacing,
           room.countdownSeconds,
           room.elapsedSeconds,
-          room.windSeed
+          room.windSeed,
+          room.courseId
         );
         p.input = { steer: aiInput.steer, sheet: aiInput.sheet, daggerDelta: 0 };
         if (aiInput.daggerDelta !== 0) {
@@ -386,7 +418,8 @@ export class RoomManager {
               p.physics.x,
               p.physics.z,
               isRacing,
-              room.raceTimeSeconds
+              room.raceTimeSeconds,
+              room.courseId
             );
             if (courseRes.ocsTriggered) {
               p.penaltySeconds += PENALTY_SECONDS;
@@ -435,7 +468,8 @@ export class RoomManager {
             p.physics.x,
             p.physics.z,
             isRacing,
-            room.raceTimeSeconds
+            room.raceTimeSeconds,
+            room.courseId
           );
           if (courseRes.ocsTriggered) {
             p.penaltySeconds += PENALTY_SECONDS;
@@ -457,11 +491,13 @@ export class RoomManager {
       }
 
       const centerWind = sampleWind(0, 0, room.elapsedSeconds, room.windSeed);
+      const courseBuoys = getCourseDefinition(room.courseId).buoys;
       const hits = resolveCollisions(
         room.players.map((p) => p.physics),
         room.cooldowns,
         nowMs,
-        centerWind.fromRad
+        centerWind.fromRad,
+        courseBuoys
       );
       for (const hit of hits) {
         const offender = room.players.find((p) => p.id === hit.offenderId);
@@ -534,6 +570,7 @@ export class RoomManager {
         playerCount: room.players.filter((p) => !p.isBot && p.connected).length,
         maxPlayers: MAX_PLAYERS,
         phase: room.phase,
+        courseId: room.courseId,
         createdAtMs: room.createdAtMs,
         updatedAtMs: nowMs
       });
@@ -576,11 +613,23 @@ export class RoomManager {
     return this.rooms.get(code) ?? null;
   }
 
-  private createPlayerRecord(id: string, nick: string, index: number, total: number, nowMs: number): PlayerRecord {
+  private createPlayerRecord(
+    id: string,
+    nick: string,
+    index: number,
+    total: number,
+    nowMs: number,
+    customization?: BoatCustomization
+  ): PlayerRecord {
     const pos = spawnPosition(index, total);
+    const letters = (customization?.sailLetters ?? 'BRA').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3) || 'BRA';
+    const num = (customization?.sailNumber ?? String(4100 + ((index * 37) % 890))).replace(/[^0-9]/g, '').slice(0, 4) || '4166';
+    const hullColor = customization?.hullColor ?? '#ffffff';
     return {
       id,
       nick,
+      sailCode: `${letters} ${num}`,
+      hullColor,
       isBot: false,
       botState: null,
       ready: false,
@@ -616,9 +665,23 @@ export class RoomManager {
       const takenNicks = new Set(room.players.map((p) => p.nick.toLowerCase()));
       const botSeed = room.windSeed * 31 + room.raceIndex * 997 + (room.raceStartEpochMs % 10000);
       const botNames = pickBotNames(botsNeeded, botSeed, takenNicks);
+      const botCountries = ['BRA', 'ARG', 'URU', 'ESP', 'ITA', 'POR', 'FRA', 'USA'];
+      const botColors = ['#ffffff', '#ffffff', '#2979c8', '#d93b3b', '#209c72', '#f29422', '#435366'];
       for (let i = 0; i < botsNeeded; i++) {
         const botId = `bot-${room.raceIndex}-${i + 1}`;
-        const botRecord = this.createPlayerRecord(botId, botNames[i]!, room.players.length, MAX_PLAYERS, room.raceStartEpochMs);
+        const botCustom: BoatCustomization = {
+          sailLetters: botCountries[(botSeed + i * 3) % botCountries.length]!,
+          sailNumber: String(1100 + ((botSeed * 17 + i * 431) % 8800)),
+          hullColor: botColors[(botSeed + i) % botColors.length]!
+        };
+        const botRecord = this.createPlayerRecord(
+          botId,
+          botNames[i]!,
+          room.players.length,
+          MAX_PLAYERS,
+          room.raceStartEpochMs,
+          botCustom
+        );
         botRecord.isBot = true;
         botRecord.ready = true;
         botRecord.botState = createBotRuntime(i, botsNeeded, botSeed);
@@ -665,6 +728,8 @@ export class RoomManager {
     const boats: BoatSnapshot[] = room.players.map((p) => ({
       id: p.id,
       nick: p.nick,
+      sailCode: p.sailCode,
+      hullColor: p.hullColor,
       x: Number(p.physics.x.toFixed(2)),
       z: Number(p.physics.z.toFixed(2)),
       vx: Number(p.physics.vx.toFixed(2)),
@@ -687,7 +752,7 @@ export class RoomManager {
       nextMark: p.course.nextMark,
       ocs: p.course.ocs,
       penaltySeconds: p.penaltySeconds,
-      progress: Number(computeCourseProgress(p.course, p.physics.x, p.physics.z).toFixed(1)),
+      progress: Number(computeCourseProgress(p.course, p.physics.x, p.physics.z, room.courseId).toFixed(1)),
       finished: p.course.finished,
       finishTimeSeconds: p.course.finishTimeSeconds !== null ? Number(p.course.finishTimeSeconds.toFixed(1)) : null,
       dnf: p.dnf,
@@ -722,6 +787,7 @@ export class RoomManager {
 
     return {
       code: room.code,
+      courseId: room.courseId,
       phase: room.phase,
       hostId: room.hostId,
       raceIndex: room.raceIndex,

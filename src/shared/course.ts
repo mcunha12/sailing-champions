@@ -1,53 +1,151 @@
-import type { MarkId } from './protocol.ts';
+import type { CourseId, MarkId } from './protocol.ts';
 
 export interface Vec2 {
   x: number;
   z: number;
 }
 
+export type TurnDirection = 'cw' | 'ccw';
+
 export interface BuoyDef {
   id: string;
   x: number;
   z: number;
   radius: number;
-  kind: 'start' | 'mark1' | 'gate' | 'finish';
+  kind: 'start' | 'mark1' | 'mark2' | 'gate' | 'finish';
+  /** Required rounding direction shown by the spinning 3D arrow above rounding buoys. */
+  turnDir?: TurnDirection;
 }
 
-/**
- * Circuito Barla-Gate (Y-up world, wind blows FROM -Z toward +Z):
- * - Start line at z = 0 (between x = -48 and x = +48). Pre-start area is z > 0.
- * - Leg 1 (Upwind / Contravento): Start (0, 0) -> Boia 1 (0, -260), port rounding (counter-clockwise).
- * - Leg 2 (Reach / Través): Boia 1 (0, -260) -> Gate (x = +215, z = -210 and x = +215, z = -258).
- * - Leg 3 (Downwind / Popa): Gate (+215, -234) -> Finish line at z = +20 (x = +170 to +260).
- */
-export const COURSE = {
+export interface CourseDefinition {
+  id: CourseId;
+  name: string;
+  subtitle: string;
+  startLeft: Vec2;
+  startRight: Vec2;
+  boia1: Vec2;
+  boia1Turn: TurnDirection;
+  boia2: Vec2 | null;
+  boia2Turn: TurnDirection | null;
+  gateLeft: Vec2 | null;
+  gateRight: Vec2 | null;
+  gateCenter: Vec2 | null;
+  finishLeft: Vec2;
+  finishRight: Vec2;
+  finishCenter: Vec2;
+  /** Direction of crossing the finish line: 'south' (+Z, downwind) or 'north' (-Z, upwind). */
+  finishCrossDir: 'south' | 'north';
+  buoys: readonly BuoyDef[];
+}
+
+const COURSE_CURTO: CourseDefinition = {
+  id: 'curto',
+  name: 'Curto',
+  subtitle: 'Orça → Boia 1 → Popa → Chegada',
   startLeft: { x: -48, z: 0 },
   startRight: { x: 48, z: 0 },
-  boia1: { x: 0, z: -260 },
-  gateTop: { x: 215, z: -258 },
-  gateBottom: { x: 215, z: -210 },
-  gateCenter: { x: 215, z: -234 },
-  finishLeft: { x: 170, z: 20 },
-  finishRight: { x: 260, z: 20 },
-  finishCenter: { x: 215, z: 20 }
-} as const;
+  boia1: { x: 0, z: -210 },
+  boia1Turn: 'ccw', // Contorno por bombordo (anti-horário: entra pela direita, passa ao norte, sai pela esquerda em popa)
+  boia2: null,
+  boia2Turn: null,
+  gateLeft: null,
+  gateRight: null,
+  gateCenter: null,
+  finishLeft: { x: -48, z: 14 },
+  finishRight: { x: 48, z: 14 },
+  finishCenter: { x: 0, z: 14 },
+  finishCrossDir: 'south',
+  buoys: [
+    { id: 'start_left', x: -48, z: 0, radius: 1.6, kind: 'start' },
+    { id: 'start_right', x: 48, z: 0, radius: 1.6, kind: 'start' },
+    { id: 'boia_1', x: 0, z: -210, radius: 2.0, kind: 'mark1', turnDir: 'ccw' },
+    { id: 'finish_left', x: -48, z: 14, radius: 1.6, kind: 'finish' },
+    { id: 'finish_right', x: 48, z: 14, radius: 1.6, kind: 'finish' }
+  ]
+};
 
-export const COURSE_BUOYS: readonly BuoyDef[] = [
-  { id: 'start_left', x: COURSE.startLeft.x, z: COURSE.startLeft.z, radius: 1.6, kind: 'start' },
-  { id: 'start_right', x: COURSE.startRight.x, z: COURSE.startRight.z, radius: 1.6, kind: 'start' },
-  { id: 'boia_1', x: COURSE.boia1.x, z: COURSE.boia1.z, radius: 2.0, kind: 'mark1' },
-  { id: 'gate_top', x: COURSE.gateTop.x, z: COURSE.gateTop.z, radius: 1.8, kind: 'gate' },
-  { id: 'gate_bottom', x: COURSE.gateBottom.x, z: COURSE.gateBottom.z, radius: 1.8, kind: 'gate' },
-  { id: 'finish_left', x: COURSE.finishLeft.x, z: COURSE.finishLeft.z, radius: 1.6, kind: 'finish' },
-  { id: 'finish_right', x: COURSE.finishRight.x, z: COURSE.finishRight.z, radius: 1.6, kind: 'finish' }
-];
+const COURSE_MEDIO: CourseDefinition = {
+  id: 'medio',
+  name: 'Médio',
+  subtitle: 'Orça → Boia 1 → Través → Boia 2 → Popa',
+  startLeft: { x: -48, z: 0 },
+  startRight: { x: 48, z: 0 },
+  boia1: { x: 0, z: -240 },
+  boia1Turn: 'cw', // Contorno horário: passa ao norte e sai para leste (través)
+  boia2: { x: 195, z: -210 },
+  boia2Turn: 'cw', // Contorno horário: passa a leste/norte e sai para o sul (popa)
+  gateLeft: null,
+  gateRight: null,
+  gateCenter: null,
+  finishLeft: { x: 145, z: 20 },
+  finishRight: { x: 245, z: 20 },
+  finishCenter: { x: 195, z: 20 },
+  finishCrossDir: 'south',
+  buoys: [
+    { id: 'start_left', x: -48, z: 0, radius: 1.6, kind: 'start' },
+    { id: 'start_right', x: 48, z: 0, radius: 1.6, kind: 'start' },
+    { id: 'boia_1', x: 0, z: -240, radius: 2.0, kind: 'mark1', turnDir: 'cw' },
+    { id: 'boia_2', x: 195, z: -210, radius: 2.0, kind: 'mark2', turnDir: 'cw' },
+    { id: 'finish_left', x: 145, z: 20, radius: 1.6, kind: 'finish' },
+    { id: 'finish_right', x: 245, z: 20, radius: 1.6, kind: 'finish' }
+  ]
+};
+
+const COURSE_LONGO: CourseDefinition = {
+  id: 'longo',
+  name: 'Longo',
+  subtitle: 'Orça → Boia 1 → Través → Boia 2 → Popa → Gate → Orça',
+  startLeft: { x: -48, z: 0 },
+  startRight: { x: 48, z: 0 },
+  boia1: { x: 0, z: -240 },
+  boia1Turn: 'cw',
+  boia2: { x: 195, z: -210 },
+  boia2Turn: 'cw',
+  gateLeft: { x: 158, z: 10 },
+  gateRight: { x: 232, z: 10 },
+  gateCenter: { x: 195, z: 10 },
+  finishLeft: { x: 155, z: -155 },
+  finishRight: { x: 235, z: -155 },
+  finishCenter: { x: 195, z: -155 },
+  finishCrossDir: 'north', // Orça final do Gate (z=+10) até a Chegada (z=-155)
+  buoys: [
+    { id: 'start_left', x: -48, z: 0, radius: 1.6, kind: 'start' },
+    { id: 'start_right', x: 48, z: 0, radius: 1.6, kind: 'start' },
+    { id: 'boia_1', x: 0, z: -240, radius: 2.0, kind: 'mark1', turnDir: 'cw' },
+    { id: 'boia_2', x: 195, z: -210, radius: 2.0, kind: 'mark2', turnDir: 'cw' },
+    { id: 'gate_left', x: 158, z: 10, radius: 1.8, kind: 'gate', turnDir: 'cw' },
+    { id: 'gate_right', x: 232, z: 10, radius: 1.8, kind: 'gate', turnDir: 'ccw' },
+    { id: 'finish_left', x: 155, z: -155, radius: 1.6, kind: 'finish' },
+    { id: 'finish_right', x: 235, z: -155, radius: 1.6, kind: 'finish' }
+  ]
+};
+
+export const COURSES: Record<CourseId, CourseDefinition> = {
+  curto: COURSE_CURTO,
+  medio: COURSE_MEDIO,
+  longo: COURSE_LONGO
+};
+
+export const COURSE_LIST: readonly CourseDefinition[] = [COURSE_CURTO, COURSE_MEDIO, COURSE_LONGO];
+
+export function getCourseDefinition(courseId: CourseId = 'medio'): CourseDefinition {
+  return COURSES[courseId] ?? COURSE_MEDIO;
+}
+
+// Default exports kept for backwards compatibility
+export const COURSE = COURSE_MEDIO;
+export const COURSE_BUOYS: readonly BuoyDef[] = COURSE_MEDIO.buoys;
 
 export interface CourseState {
   nextMark: MarkId;
   ocs: boolean;
   boia1EnteredZone: boolean;
   boia1PassedNorth: boolean;
+  boia1WrongWay: boolean;
+  boia2EnteredZone: boolean;
+  boia2PassedEast: boolean;
   gateEnteredBetween: boolean;
+  gatePassedSouth: boolean;
   finished: boolean;
   finishTimeSeconds: number | null;
 }
@@ -58,24 +156,32 @@ export function createInitialCourseState(): CourseState {
     ocs: false,
     boia1EnteredZone: false,
     boia1PassedNorth: false,
+    boia1WrongWay: false,
+    boia2EnteredZone: false,
+    boia2PassedEast: false,
     gateEnteredBetween: false,
+    gatePassedSouth: false,
     finished: false,
     finishTimeSeconds: null
   };
 }
 
-export function getTargetPosition(nextMark: MarkId, ocs: boolean): Vec2 {
+export function getTargetPosition(nextMark: MarkId, ocs: boolean, courseId: CourseId = 'medio'): Vec2 {
+  const def = getCourseDefinition(courseId);
   if (ocs || nextMark === 'start') return { x: 0, z: 0 };
-  if (nextMark === 'boia_1') return COURSE.boia1;
-  if (nextMark === 'gate') return COURSE.gateCenter;
-  return COURSE.finishCenter;
+  if (nextMark === 'boia_1') return def.boia1;
+  if (nextMark === 'boia_2' && def.boia2) return def.boia2;
+  if (nextMark === 'gate' && def.gateCenter) return def.gateCenter;
+  return def.finishCenter;
 }
 
-export function getTargetLabel(nextMark: MarkId, ocs: boolean): string {
+export function getTargetLabel(nextMark: MarkId, ocs: boolean, courseId: CourseId = 'medio'): string {
+  const def = getCourseDefinition(courseId);
   if (ocs) return 'Retornar à largada';
   if (nextMark === 'start') return 'Largada';
-  if (nextMark === 'boia_1') return '↺ Boia 1';
-  if (nextMark === 'gate') return 'Gate';
+  if (nextMark === 'boia_1') return def.boia1Turn === 'ccw' ? '↺ Boia 1' : '↻ Boia 1';
+  if (nextMark === 'boia_2') return '↻ Boia 2';
+  if (nextMark === 'gate') return 'Gate (↻ / ↺)';
   return 'Chegada';
 }
 
@@ -95,18 +201,19 @@ export function updateCourseProgress(
   x: number,
   z: number,
   isRacing: boolean,
-  raceTimeSeconds: number
+  raceTimeSeconds: number,
+  courseId: CourseId = 'medio'
 ): CourseStepResult {
   if (cs.finished) return { ocsTriggered: false, markCompleted: null };
+  const def = getCourseDefinition(courseId);
 
   // Pre-start OCS check: crossing z < 0 between start buoys before 00:00 triggers OCS.
   if (!isRacing) {
-    const withinStartX = x >= COURSE.startLeft.x - 10 && x <= COURSE.startRight.x + 10;
+    const withinStartX = x >= def.startLeft.x - 10 && x <= def.startRight.x + 10;
     if (!cs.ocs && prevZ >= 0 && z < 0 && withinStartX) {
       cs.ocs = true;
       return { ocsTriggered: true, markCompleted: null };
     }
-    // Boat returns cleanly behind the start line before the gun.
     if (cs.ocs && z >= 2.0) {
       cs.ocs = false;
     }
@@ -123,7 +230,7 @@ export function updateCourseProgress(
   }
 
   if (cs.nextMark === 'start') {
-    const crossedLine = prevZ >= 0 && z < 0 && x >= COURSE.startLeft.x - 12 && x <= COURSE.startRight.x + 12;
+    const crossedLine = prevZ >= 0 && z < 0 && x >= def.startLeft.x - 12 && x <= def.startRight.x + 12;
     const alreadyBeyondValid = z < 0 && !cs.ocs;
     if (crossedLine || alreadyBeyondValid) {
       cs.nextMark = 'boia_1';
@@ -132,40 +239,83 @@ export function updateCourseProgress(
     return { ocsTriggered: false, markCompleted: null };
   }
 
-  // Leg 1: Port rounding around Boia 1 (pass north of z = -260, then exit heading east/south-east with x > 4).
+  // Leg 1: Boia 1 with strict rounding direction enforcement!
   if (cs.nextMark === 'boia_1') {
-    const d1 = dist(x, z, COURSE.boia1.x, COURSE.boia1.z);
-    if (d1 < 42) cs.boia1EnteredZone = true;
-    if (cs.boia1EnteredZone && z < COURSE.boia1.z - 2) {
-      cs.boia1PassedNorth = true;
-    }
-    // Port rounding: approach from south/east, go north of buoy, exit to the east/south-east.
-    // Also allow passing west-to-east north of buoy for smooth gameplay without getting stuck.
-    if (cs.boia1PassedNorth && x > COURSE.boia1.x + 8 && z > COURSE.boia1.z - 35) {
-      cs.nextMark = 'gate';
-      return { ocsTriggered: false, markCompleted: 'boia_1' };
+    const b1 = def.boia1;
+    const d1 = dist(x, z, b1.x, b1.z);
+    if (d1 < 44) cs.boia1EnteredZone = true;
+
+    if (def.boia1Turn === 'ccw') {
+      // Curto: anti-horário (↺) -> passa ao norte vindo da direita/centro e sai pela ESQUERDA (x < b1.x - 4) indo para o sul.
+      // Se passar ao norte indo da esquerda para a direita (sentido horário errado), não conta!
+      if (cs.boia1EnteredZone && z < b1.z - 2) {
+        if (prevX >= b1.x - 2 && x <= b1.x + 14) {
+          cs.boia1PassedNorth = true;
+        }
+      }
+      if (cs.boia1PassedNorth && x < b1.x - 4 && z > b1.z - 12) {
+        cs.nextMark = 'finish';
+        return { ocsTriggered: false, markCompleted: 'boia_1' };
+      }
+    } else {
+      // Médio & Longo: horário (↻) -> passa ao norte (z < b1.z - 2) e sai para LESTE (x > b1.x + 8) indo em través para Boia 2.
+      // Passar pelo sul (sentido anti-horário errado) NÃO conta!
+      if (cs.boia1EnteredZone && z < b1.z - 2) {
+        cs.boia1PassedNorth = true;
+      }
+      if (cs.boia1PassedNorth && x > b1.x + 8 && z > b1.z - 42) {
+        cs.nextMark = def.boia2 ? 'boia_2' : 'finish';
+        return { ocsTriggered: false, markCompleted: 'boia_1' };
+      }
     }
     return { ocsTriggered: false, markCompleted: null };
   }
 
-  // Leg 2: Gate (2 buoys at x=215, z=-258 and z=-210). Pass between them then turn south toward finish.
-  if (cs.nextMark === 'gate') {
-    const passedGateLine = prevX <= COURSE.gateCenter.x && x > COURSE.gateCenter.x && z >= COURSE.gateTop.z - 6 && z <= COURSE.gateBottom.z + 6;
-    const insideGate = Math.abs(x - COURSE.gateCenter.x) < 18 && z >= COURSE.gateTop.z - 4 && z <= COURSE.gateBottom.z + 4;
-    if (passedGateLine || insideGate) {
+  // Leg 2 (Médio & Longo): Reach to Boia 2 -> strict clockwise (↻) rounding: pass east/north of Boia 2 then exit south!
+  if (cs.nextMark === 'boia_2' && def.boia2) {
+    const b2 = def.boia2;
+    const d2 = dist(x, z, b2.x, b2.z);
+    if (d2 < 46) cs.boia2EnteredZone = true;
+    if (cs.boia2EnteredZone && x > b2.x + 2) {
+      cs.boia2PassedEast = true;
+    }
+    if (cs.boia2PassedEast && z > b2.z + 8 && x > b2.x - 36) {
+      cs.nextMark = def.gateCenter ? 'gate' : 'finish';
+      return { ocsTriggered: false, markCompleted: 'boia_2' };
+    }
+    return { ocsTriggered: false, markCompleted: null };
+  }
+
+  // Leg 3 (Longo): Downwind to Gate -> pass between gateLeft and gateRight going south (z > gate.z),
+  // then round either buoy (left CW or right CCW) and exit heading north (z < gate.z - 6) for final upwind!
+  if (cs.nextMark === 'gate' && def.gateLeft && def.gateRight && def.gateCenter) {
+    const gZ = def.gateCenter.z;
+    const betweenX = x >= def.gateLeft.x - 6 && x <= def.gateRight.x + 6;
+    if (betweenX && prevZ <= gZ && z > gZ) {
       cs.gateEnteredBetween = true;
     }
-    // Outward rounding complete once boat clears south of the gate (z > -205) after passing between.
-    if (cs.gateEnteredBetween && z > COURSE.gateBottom.z + 5) {
+    if (cs.gateEnteredBetween && z > gZ + 4) {
+      cs.gatePassedSouth = true;
+    }
+    // Rounded either gateLeft (CW -> exits west/north) or gateRight (CCW -> exits east/north)
+    const clearedLeft = x < def.gateLeft.x - 2 && z < gZ - 4;
+    const clearedRight = x > def.gateRight.x + 2 && z < gZ - 4;
+    const clearedNorthUpwind = cs.gatePassedSouth && z < gZ - 10 && Math.abs(x - def.gateCenter.x) > 16;
+    if (cs.gatePassedSouth && (clearedLeft || clearedRight || clearedNorthUpwind)) {
       cs.nextMark = 'finish';
       return { ocsTriggered: false, markCompleted: 'gate' };
     }
     return { ocsTriggered: false, markCompleted: null };
   }
 
-  // Leg 3: Downwind to finish line (z = +20, x between 170 and 260).
+  // Final Leg: Finish line
   if (cs.nextMark === 'finish') {
-    const crossedFinish = prevZ <= COURSE.finishCenter.z && z > COURSE.finishCenter.z && x >= COURSE.finishLeft.x - 10 && x <= COURSE.finishRight.x + 10;
+    const fZ = def.finishCenter.z;
+    const withinFinishX = x >= def.finishLeft.x - 10 && x <= def.finishRight.x + 10;
+    const crossedFinish =
+      def.finishCrossDir === 'south'
+        ? prevZ <= fZ && z > fZ && withinFinishX
+        : prevZ >= fZ && z < fZ && withinFinishX;
     if (crossedFinish) {
       cs.nextMark = 'done';
       cs.finished = true;
@@ -177,20 +327,30 @@ export function updateCourseProgress(
   return { ocsTriggered: false, markCompleted: null };
 }
 
-export function computeCourseProgress(cs: CourseState, x: number, z: number): number {
-  if (cs.finished) return 4000;
+export function computeCourseProgress(
+  cs: CourseState,
+  x: number,
+  z: number,
+  courseId: CourseId = 'medio'
+): number {
+  const def = getCourseDefinition(courseId);
+  if (cs.finished) return 5000;
   if (cs.ocs) return -50 - Math.max(0, -z);
   if (cs.nextMark === 'start') {
     return Math.max(-100, -z);
   }
   if (cs.nextMark === 'boia_1') {
-    const d = dist(x, z, COURSE.boia1.x, COURSE.boia1.z);
+    const d = dist(x, z, def.boia1.x, def.boia1.z);
     return 1000 - Math.min(950, d * 3.0);
   }
-  if (cs.nextMark === 'gate') {
-    const d = dist(x, z, COURSE.gateCenter.x, COURSE.gateCenter.z);
-    return 2000 - Math.min(950, d * 3.2);
+  if (cs.nextMark === 'boia_2' && def.boia2) {
+    const d = dist(x, z, def.boia2.x, def.boia2.z);
+    return 2000 - Math.min(950, d * 3.0);
   }
-  const d = dist(x, z, COURSE.finishCenter.x, COURSE.finishCenter.z);
-  return 3000 - Math.min(950, d * 3.0);
+  if (cs.nextMark === 'gate' && def.gateCenter) {
+    const d = dist(x, z, def.gateCenter.x, def.gateCenter.z);
+    return 3000 - Math.min(950, d * 3.0);
+  }
+  const d = dist(x, z, def.finishCenter.x, def.finishCenter.z);
+  return 4000 - Math.min(950, d * 3.0);
 }

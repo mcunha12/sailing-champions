@@ -1,5 +1,14 @@
 import { useRef, useState, type FormEvent } from 'react';
-import type { PublicRoomSummary } from '../../shared/protocol.ts';
+import type { CourseId, PublicRoomSummary } from '../../shared/protocol.ts';
+import { getCourseDefinition } from '../../shared/course.ts';
+import { HULL_COLOR_PRESETS, type BoatCustomizationPrefs } from '../settings.ts';
+import { CourseSelector } from './CourseSelector.tsx';
+
+export interface PromoBannerConfig {
+  imageUrl: string;
+  href: string;
+  alt?: string;
+}
 
 interface EntradaProps {
   initialCode: string;
@@ -8,10 +17,23 @@ interface EntradaProps {
   publicRooms: PublicRoomSummary[];
   pingMs: number | null;
   loadingRooms: boolean;
+  selectedCourse: CourseId;
+  boatCustom: BoatCustomizationPrefs;
+  promoBanner?: PromoBannerConfig | null;
+  onSelectCourse: (courseId: CourseId) => void;
+  onChangeBoatCustom: (next: BoatCustomizationPrefs) => void;
   onRefreshRooms: () => void;
-  onCreateRoom: (nick: string) => void;
+  onCreateRoom: (nick: string, courseId: CourseId) => void;
   onJoinRoom: (nick: string, code: string) => void;
   onClearError: () => void;
+}
+
+function readEnvPromoBanner(): PromoBannerConfig | null {
+  const imageUrl = (import.meta.env.VITE_PROMO_BANNER_IMAGE as string | undefined)?.trim();
+  const href = (import.meta.env.VITE_PROMO_BANNER_URL as string | undefined)?.trim();
+  if (!imageUrl || !href) return null;
+  const alt = (import.meta.env.VITE_PROMO_BANNER_ALT as string | undefined)?.trim() || 'Patrocinador';
+  return { imageUrl, href, alt };
 }
 
 function phaseLabel(phase: PublicRoomSummary['phase']): string {
@@ -34,6 +56,11 @@ export function Entrada({
   publicRooms,
   pingMs,
   loadingRooms,
+  selectedCourse,
+  boatCustom,
+  promoBanner,
+  onSelectCourse,
+  onChangeBoatCustom,
   onRefreshRooms,
   onCreateRoom,
   onJoinRoom,
@@ -43,6 +70,8 @@ export function Entrada({
   const [code, setCode] = useState(initialCode);
   const [localError, setLocalError] = useState<{ field: 'nick' | 'code'; text: string } | null>(null);
   const nickInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeBanner = promoBanner ?? readEnvPromoBanner();
 
   const nickError = localError?.field === 'nick'
     ? localError.text
@@ -66,7 +95,7 @@ export function Entrada({
     const valid = validateNick();
     if (!valid) return;
     setLocalError(null);
-    onCreateRoom(valid);
+    onCreateRoom(valid, selectedCourse);
   }
 
   function handleJoin(e: FormEvent): void {
@@ -75,7 +104,7 @@ export function Entrada({
     if (!valid) return;
     const cleanCode = code.trim().toUpperCase();
     if (cleanCode.length !== 4) {
-      setLocalError({ field: 'code', text: 'Sala não encontrada' });
+      setLocalError({ field: 'code', text: 'Código inválido (4 letras/números)' });
       return;
     }
     setLocalError(null);
@@ -90,137 +119,231 @@ export function Entrada({
   }
 
   return (
-    <div className="left-overlay entry-layout">
-      <div className="glass-panel">
-        <h1 className="panel-title">Regata Optimist</h1>
-
-        <div>
-          <label htmlFor="entrada-nick" className="field-label">Nick</label>
-          <input
-            ref={nickInputRef}
-            id="entrada-nick"
-            type="text"
-            maxLength={16}
-            value={nick}
-            onChange={(e) => {
-              setNick(e.target.value);
-              setLocalError(null);
-              onClearError();
-            }}
-            className={`text-input${nickError ? ' error' : ''}`}
-            autoComplete="off"
-          />
-          {nickError && <div className="field-error">{nickError}</div>}
-        </div>
-
-        <button
-          type="button"
-          onClick={handleCreate}
-          className="btn btn-primary"
-          style={{ width: '100%', marginTop: 14 }}
-        >
-          Criar sala
-        </button>
-
-        <form onSubmit={handleJoin} style={{ marginTop: 20 }}>
-          <label htmlFor="entrada-codigo" className="field-label">Código da sala</label>
-          <div style={{ display: 'flex', gap: 10 }}>
-            <input
-              id="entrada-codigo"
-              type="text"
-              maxLength={4}
-              value={code}
-              onChange={(e) => {
-                setCode(e.target.value.toUpperCase());
-                setLocalError(null);
-                onClearError();
-              }}
-              className={`text-input code-input tabular${codeError ? ' error' : ''}`}
-              autoComplete="off"
-            />
-            <button type="submit" className="btn btn-secondary" style={{ flex: 1 }}>
-              Entrar na sala
-            </button>
+    <div className="entry-stage">
+      {/* Unified left game dock — leaves 65% of the viewport open for the 3D Optimist & sea */}
+      <aside className="entry-dock ui-interactive">
+        <header className="entry-brand">
+          <div className="entry-brand-eyebrow">
+            <span className="material-symbols-outlined" style={{ fontSize: 15 }}>sailing</span>
+            <span>CLASSE OPTIMIST · 20 BARCOS</span>
           </div>
-          {codeError && <div className="field-error">{codeError}</div>}
-        </form>
-      </div>
+          <h1 className="entry-brand-title">
+            SAILING <span className="entry-brand-accent">CHAMPIONS</span>
+          </h1>
+        </header>
 
-      {/* Lista de salas públicas abertas com indicador de ping */}
-      <div className="glass-panel rooms-panel">
-        <div className="rooms-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <h2 className="rooms-title">Salas abertas</h2>
-            <span className="rooms-count tabular">{publicRooms.length}</span>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {pingMs !== null && (
-              <span className="ping-badge tabular" title="Latência até o servidor">
-                <span className={`ping-dot ${pingTier(pingMs)}`} />
-                {pingMs} ms
+        <section className="entry-form-block">
+          <div className="entry-input-wrap">
+            <label htmlFor="entrada-nick" className="entry-label">Seu nome na regata</label>
+            <div className={`entry-input-box${nickError ? ' is-error' : ''}`}>
+              <span className="material-symbols-outlined entry-input-icon" aria-hidden="true">
+                person
               </span>
-            )}
-            <button
-              type="button"
-              className="rooms-refresh-btn"
-              onClick={onRefreshRooms}
-              disabled={loadingRooms}
-              aria-label="Atualizar lista de salas"
-              title="Atualizar salas"
-            >
-              <span className="material-symbols-outlined" style={{ fontSize: 18 }}>
-                refresh
-              </span>
-            </button>
-          </div>
-        </div>
-
-        <div className="rooms-list">
-          {publicRooms.length === 0 ? (
-            <div className="rooms-empty">
-              Nenhuma sala aberta no momento. Crie a primeira!
+              <input
+                ref={nickInputRef}
+                id="entrada-nick"
+                type="text"
+                maxLength={16}
+                placeholder="Digite seu nick..."
+                value={nick}
+                onChange={(e) => {
+                  setNick(e.target.value);
+                  setLocalError(null);
+                  onClearError();
+                }}
+                className="entry-input"
+                autoComplete="off"
+              />
             </div>
-          ) : (
-            publicRooms.map((room) => {
-              const canJoin = room.phase === 'lobby' && room.playerCount < room.maxPlayers;
-              return (
-                <div key={room.code} className="room-row">
-                  <div className="room-row-info">
-                    <div className="room-row-top">
-                      <span className="room-code-chip tabular">{room.code}</span>
-                      <span className="room-host-name">{room.hostNick}</span>
-                    </div>
-                    <div className="room-row-meta tabular">
-                      <span>{room.playerCount}/{room.maxPlayers}</span>
-                      <span>·</span>
-                      <span>{phaseLabel(room.phase)}</span>
-                      {pingMs !== null && (
-                        <>
-                          <span>·</span>
-                          <span className="room-row-ping">
-                            <span className={`ping-dot ${pingTier(pingMs)}`} />
-                            {pingMs}ms
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  </div>
+            {nickError && <div className="field-error">{nickError}</div>}
+          </div>
 
-                  <button
-                    type="button"
-                    className={`btn ${canJoin ? 'btn-primary' : 'btn-ghost'} room-join-btn`}
-                    disabled={!canJoin}
-                    onClick={() => handleJoinPublic(room.code)}
-                  >
-                    {canJoin ? 'Entrar' : phaseLabel(room.phase)}
-                  </button>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
+          {/* Boat customization: sail letters + number + hull color (live 3D preview!) */}
+          <div className="entry-custom-block">
+            <span className="entry-label">Sua vela e casco</span>
+            <div className="entry-custom-row">
+              <div className="entry-sail-inputs">
+                <input
+                  type="text"
+                  maxLength={3}
+                  aria-label="Letras da vela"
+                  title="Letras da vela (ex: BRA)"
+                  value={boatCustom.sailLetters}
+                  onChange={(e) => {
+                    const letters = e.target.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3);
+                    onChangeBoatCustom({ ...boatCustom, sailLetters: letters });
+                  }}
+                  className="entry-sail-letters tabular"
+                  placeholder="BRA"
+                />
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={4}
+                  aria-label="Número da vela"
+                  title="Número da vela (ex: 4166)"
+                  value={boatCustom.sailNumber}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/[^0-9]/g, '').slice(0, 4);
+                    onChangeBoatCustom({ ...boatCustom, sailNumber: digits });
+                  }}
+                  className="entry-sail-number tabular"
+                  placeholder="4166"
+                />
+              </div>
+
+              <div className="entry-hull-swatches" role="radiogroup" aria-label="Cor do casco">
+                {HULL_COLOR_PRESETS.map((preset) => {
+                  const active = boatCustom.hullColor.toLowerCase() === preset.hex.toLowerCase();
+                  return (
+                    <button
+                      key={preset.hex}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      aria-label={preset.label}
+                      title={preset.label}
+                      className={`entry-hull-swatch${active ? ' is-active' : ''}`}
+                      style={{ backgroundColor: preset.hex }}
+                      onClick={() => onChangeBoatCustom({ ...boatCustom, hullColor: preset.hex })}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <CourseSelector value={selectedCourse} onChange={onSelectCourse} compact />
+
+          <button
+            type="button"
+            onClick={handleCreate}
+            className="entry-cta-primary"
+          >
+            <span className="material-symbols-outlined" style={{ fontSize: 20 }}>add_circle</span>
+            <span>Criar sala</span>
+          </button>
+
+          <form onSubmit={handleJoin} className="entry-code-form">
+            <div className={`entry-code-box${codeError ? ' is-error' : ''}`}>
+              <input
+                id="entrada-codigo"
+                type="text"
+                maxLength={4}
+                placeholder="CÓDIGO"
+                aria-label="Código da sala"
+                value={code}
+                onChange={(e) => {
+                  setCode(e.target.value.toUpperCase());
+                  setLocalError(null);
+                  onClearError();
+                }}
+                className="entry-code-input tabular"
+                autoComplete="off"
+              />
+              <button type="submit" className="entry-code-btn">
+                Entrar
+              </button>
+            </div>
+            {codeError && <div className="field-error">{codeError}</div>}
+          </form>
+        </section>
+
+        <section className="entry-rooms-block" aria-label="Salas abertas">
+          <div className="entry-rooms-head">
+            <div className="entry-rooms-head-left">
+              <h2 className="entry-rooms-title">Salas abertas</h2>
+              <span className="rooms-count tabular">{publicRooms.length}</span>
+            </div>
+
+            <div className="entry-rooms-head-right">
+              {pingMs !== null && (
+                <span className="ping-badge tabular" title="Latência até o servidor">
+                  <span className={`ping-dot ${pingTier(pingMs)}`} />
+                  {pingMs} ms
+                </span>
+              )}
+              <button
+                type="button"
+                className="rooms-refresh-btn"
+                onClick={onRefreshRooms}
+                disabled={loadingRooms}
+                aria-label="Atualizar lista de salas"
+                title="Atualizar salas"
+              >
+                <span className="material-symbols-outlined" style={{ fontSize: 17 }}>
+                  refresh
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div className="entry-rooms-list">
+            {publicRooms.length === 0 ? (
+              <div className="entry-rooms-empty">
+                Nenhuma sala aberta no momento. Crie a primeira!
+              </div>
+            ) : (
+              publicRooms.map((room) => {
+                const canJoin = room.phase === 'lobby' && room.playerCount < room.maxPlayers;
+                return (
+                  <div key={room.code} className="room-row">
+                    <div className="room-row-info">
+                      <div className="room-row-top">
+                        <span className="room-code-chip tabular">{room.code}</span>
+                        <span className="room-host-name">{room.hostNick}</span>
+                      </div>
+                      <div className="room-row-meta tabular">
+                        <span>{room.playerCount}/{room.maxPlayers}</span>
+                        <span>·</span>
+                        <span>{getCourseDefinition(room.courseId ?? 'medio').name}</span>
+                        <span>·</span>
+                        <span>{phaseLabel(room.phase)}</span>
+                        {pingMs !== null && (
+                          <>
+                            <span>·</span>
+                            <span className="room-row-ping">
+                              <span className={`ping-dot ${pingTier(pingMs)}`} />
+                              {pingMs}ms
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      className={`btn ${canJoin ? 'btn-primary' : 'btn-ghost'} room-join-btn`}
+                      disabled={!canJoin}
+                      onClick={() => handleJoinPublic(room.code)}
+                    >
+                      {canJoin ? 'Entrar' : phaseLabel(room.phase)}
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+      </aside>
+
+      {/* Conditional Promo / Ad Banner Slot — renders NOTHING when no banner is configured */}
+      {activeBanner && (
+        <a
+          href={activeBanner.href}
+          target="_blank"
+          rel="noopener noreferrer sponsored"
+          className="entry-promo-banner ui-interactive"
+          aria-label={activeBanner.alt ?? 'Patrocinador'}
+        >
+          <span className="entry-promo-tag">PATROCÍNIO</span>
+          <img
+            src={activeBanner.imageUrl}
+            alt={activeBanner.alt ?? 'Patrocinador'}
+            className="entry-promo-img"
+          />
+        </a>
+      )}
     </div>
   );
 }

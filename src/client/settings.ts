@@ -96,3 +96,59 @@ export function getMaxDprForQuality(quality: GraphicsQuality): number {
   if (quality === 'balanced') return 1.5;
   return 1.0;
 }
+
+export interface BoatCustomizationPrefs {
+  sailLetters: string;
+  sailNumber: string;
+  hullColor: string;
+}
+
+export const HULL_COLOR_PRESETS: ReadonlyArray<{ hex: string; label: string }> = [
+  { hex: '#ffffff', label: 'Branco clássico' },
+  { hex: '#2979c8', label: 'Azul naval' },
+  { hex: '#d93b3b', label: 'Vermelho regata' },
+  { hex: '#209c72', label: 'Verde esmeralda' },
+  { hex: '#f29422', label: 'Laranja solar' },
+  { hex: '#435366', label: 'Grafite' }
+];
+
+const BOAT_CUSTOM_KEY = 'sailing_champions_boat_v1';
+
+export function getDefaultBoatCustomization(): BoatCustomizationPrefs {
+  return {
+    sailLetters: 'BRA',
+    sailNumber: '4166',
+    hullColor: '#ffffff'
+  };
+}
+
+export function loadBoatCustomization(): BoatCustomizationPrefs {
+  const def = getDefaultBoatCustomization();
+  if (typeof window === 'undefined') return def;
+  try {
+    const raw = window.localStorage.getItem(BOAT_CUSTOM_KEY);
+    if (!raw) return def;
+    const parsed = JSON.parse(raw) as Partial<BoatCustomizationPrefs>;
+    const letters = (parsed.sailLetters ?? def.sailLetters).toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3);
+    const num = (parsed.sailNumber ?? def.sailNumber).replace(/[^0-9]/g, '').slice(0, 4);
+    const color = typeof parsed.hullColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.hullColor)
+      ? parsed.hullColor
+      : def.hullColor;
+    return {
+      sailLetters: letters.length >= 2 ? letters : def.sailLetters,
+      sailNumber: num.length >= 1 ? num : def.sailNumber,
+      hullColor: color
+    };
+  } catch {
+    return def;
+  }
+}
+
+export function saveBoatCustomization(custom: BoatCustomizationPrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(BOAT_CUSTOM_KEY, JSON.stringify(custom));
+  } catch {
+    // Ignore storage error
+  }
+}

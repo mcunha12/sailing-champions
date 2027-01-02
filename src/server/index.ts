@@ -96,7 +96,7 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'create_room') {
-      const res = manager.createRoom(msg.nick);
+      const res = manager.createRoom(msg.nick, Date.now(), msg.courseId ?? 'medio', msg.customization);
       if (!res.ok) {
         send(ws, { type: 'error', code: res.code, message: res.message });
         return;
@@ -108,7 +108,7 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'join_room') {
-      const res = manager.joinRoom(msg.code, msg.nick);
+      const res = manager.joinRoom(msg.code, msg.nick, Date.now(), msg.customization);
       if (!res.ok) {
         send(ws, { type: 'error', code: res.code, message: res.message });
         return;
@@ -135,6 +135,12 @@ wss.on('connection', (ws) => {
 
     const playerId = playerBySocket.get(ws);
     if (!playerId) return;
+
+    if (msg.type === 'set_course') {
+      const res = manager.setCourse(playerId, msg.courseId);
+      if (res) broadcastRoom(res.roomCode, { type: 'state', state: res.state });
+      return;
+    }
 
     if (msg.type === 'toggle_ready') {
       const res = manager.toggleReady(playerId);
