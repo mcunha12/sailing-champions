@@ -142,15 +142,15 @@ const OCEAN_VERT = /* glsl */ `
     float crestEnergy;
     evalBaseWaves(wp.xz, uTime, h, slope, crestEnergy);
 
-    // Micro-ondulação picadinha orgânica (sem barriga oceânica e 100% zerada sob o casco para flutuação exata)
+    // Micro-ondulação picadinha orgânica colada até 1.2m do casco (dando forte referência de velocidade relativa)
     float distBoat = length(wp.xz - uBoatPos.xz);
-    float boatSafeMask = smoothstep(2.5, 6.5, distBoat);
+    float boatSafeMask = smoothstep(1.2, 2.8, distBoat);
     float chopFade = (1.0 - smoothstep(90.0, 360.0, distToCam)) * boatSafeMask;
 
-    float sn1 = snoise(wp.xz * 0.22 + vec2(uTime * 0.34, -uTime * 0.52));
-    float sn2 = snoise(wp.xz * 0.42 + vec2(-uTime * 0.46, -uTime * 0.32));
-    float chop1 = (pow(sn1 * 0.5 + 0.5, 1.75) - 0.35) * 0.055;
-    float chop2 = (pow(sn2 * 0.5 + 0.5, 1.85) - 0.35) * 0.032;
+    float sn1 = snoise(wp.xz * 0.24 + vec2(-uTime * 0.18, -uTime * 0.72));
+    float sn2 = snoise(wp.xz * 0.46 + vec2(uTime * 0.22, -uTime * 0.88));
+    float chop1 = (pow(sn1 * 0.5 + 0.5, 1.70) - 0.35) * 0.062;
+    float chop2 = (pow(sn2 * 0.5 + 0.5, 1.80) - 0.35) * 0.036;
     float organicH = (chop1 + chop2) * chopFade;
 
     h += organicH;
@@ -262,39 +262,22 @@ const OCEAN_FRAG = /* glsl */ `
     vec2 wDir = normalize(uWindDir + vec2(0.0001));
     vec2 wPerp = vec2(-wDir.y, wDir.x);
 
-    // --- 3 CAMADAS ROTACIONADAS EM ÂNGULOS IRRACIONAIS (ZERO QUADRICULADO DE QUALQUER ÂNGULO!) ---
+    // --- 3 CAMADAS ROTACIONADAS CORRENDO COERENTEMENTE A FAVOR DO VENTO (FORTE VELOCIDADE RELATIVA!) ---
     float detailNear = 1.0 - smoothstep(18.0, 260.0, dist);
     float detailFar  = 1.0 - smoothstep(90.0, 620.0, dist);
 
     vec2 s1, s2, s3;
     float h1, h2, h3;
 
-    sampleRotatedWaveLayer(
-      vWorldPos.xz,
-      0.088,
-      0.19,
-      vec2(uTime * 0.032, -uTime * 0.044) + wDir * uTime * 0.030,
-      s1,
-      h1
-    );
+    // Note: in sampleRotatedWaveLayer, uv = (R * xz) * scale + scroll;
+    // to advect wave features along +wDir at speed V m/s, scroll = -(R * wDir) * (V * scale * uTime).
+    vec2 adv1 = -(rot2(0.19) * normalize(wDir * 0.96 + wPerp * 0.26)) * (1.75 * 0.088 * uTime);
+    vec2 adv2 = -(rot2(0.86) * normalize(wDir * 0.95 - wPerp * 0.30)) * (2.25 * 0.172 * uTime);
+    vec2 adv3 = -(rot2(2.11) * normalize(wDir * 0.98 + wPerp * 0.18)) * (2.85 * 0.345 * uTime);
 
-    sampleRotatedWaveLayer(
-      vWorldPos.xz,
-      0.172,
-      0.86,
-      vec2(-uTime * 0.048, uTime * 0.036) + wPerp * uTime * 0.022,
-      s2,
-      h2
-    );
-
-    sampleRotatedWaveLayer(
-      vWorldPos.xz,
-      0.345,
-      2.11,
-      vec2(uTime * 0.068, uTime * 0.056) + wDir * uTime * 0.024,
-      s3,
-      h3
-    );
+    sampleRotatedWaveLayer(vWorldPos.xz, 0.088, 0.19, adv1, s1, h1);
+    sampleRotatedWaveLayer(vWorldPos.xz, 0.172, 0.86, adv2, s2, h2);
+    sampleRotatedWaveLayer(vWorldPos.xz, 0.345, 2.11, adv3, s3, h3);
 
     vec2 detailSlope = (s1 * 0.54 + s2 * 0.48) * detailFar + s3 * 0.36 * detailNear;
     float ripplePeak = clamp(h1 * 0.46 + h2 * 0.36 + h3 * 0.18, 0.0, 1.0);
@@ -353,14 +336,22 @@ const OCEAN_FRAG = /* glsl */ `
     float peakSSS = smoothstep(0.60, 0.94, waveElev) * (0.38 + 0.62 * backScatter);
     waterBody = mix(waterBody, sssDeepTeal, clamp(peakSSS * 0.55, 0.0, 0.62));
 
-    // --- TEXTURA DE ESPUMA REALISTA (2 camadas rotacionadas de bolhas Worley + espuma fina) ---
-    vec2 foamUv1 = (rot2(0.31) * vWorldPos.xz) * 0.24 - wDir * uTime * 0.045;
-    vec2 foamUv2 = (rot2(1.42) * vWorldPos.xz) * 0.58 + wPerp * uTime * 0.035;
+    // --- TEXTURA DE ESPUMA REALISTA CORRENDO COM O VENTO + FAIXAS DE VENTO (LANGMUIR STREAKS) ---
+    vec2 foamUv1 = (rot2(0.31) * (vWorldPos.xz - wDir * uTime * 1.45)) * 0.24;
+    vec2 foamUv2 = (rot2(1.42) * (vWorldPos.xz - wDir * uTime * 1.85)) * 0.58;
     vec3 f1 = texture2D(uFoamTex, foamUv1).rgb;
     vec3 f2 = texture2D(uFoamTex, foamUv2).rgb;
 
     float foamBubbles = clamp(f1.g * 0.48 + f2.b * 0.36 + f1.r * 0.24, 0.0, 1.0);
     float foamFine    = clamp(f2.g * 0.55 + f2.b * 0.45, 0.0, 1.0);
+
+    // Subtle organic Langmuir wind-foam lanes aligned with wind direction (optical flow speed reference!)
+    vec2 langUv = vec2(
+      dot(vWorldPos.xz, wPerp) * 0.36,
+      (dot(vWorldPos.xz, wDir) - uTime * 1.55) * 0.048
+    );
+    float langNoise = texture2D(uFoamTex, langUv).r;
+    float langStreaks = smoothstep(0.68, 0.91, langNoise) * smoothstep(0.35, 0.80, foamFine) * 0.28 * detailNear;
 
     // Água aerada azul-clara sob a esteira (contraste nítido no azul escuro)
     waterBody = mix(
@@ -414,7 +405,7 @@ const OCEAN_FRAG = /* glsl */ `
     float buoyFoamMask = smoothstep(0.22, 0.72, buoyFoam * (0.55 + foamBubbles * 0.80));
 
     float totalFoam = clamp(
-      max(max(boatWakeFoam, buoyFoamMask), waveMicroFoam),
+      max(max(boatWakeFoam, buoyFoamMask), max(waveMicroFoam, langStreaks)),
       0.0,
       1.0
     );

@@ -330,6 +330,7 @@ export class OptimistBoatMesh {
   private prevBowRelHeight = 0;
   private slamCooldown = 0;
   private pendingSlamImpact = 0;
+  private encounterIntensity = 0;
 
   constructor(
     scene: Scene,
@@ -759,6 +760,10 @@ export class OptimistBoatMesh {
     return val;
   }
 
+  public getEncounterIntensity(): number {
+    return this.encounterIntensity;
+  }
+
   public getWorldY(): number {
     return this.root.position.y;
   }
@@ -786,41 +791,58 @@ export class OptimistBoatMesh {
     const hAvg = (hBP + hBS + hMP + hMS + hSP + hSS) / 6;
     const hMax = Math.max(hBP, hBS, hMP, hMS, hSP, hSS);
 
+    // Encounter frequency (omega_e = omega - k·v):
+    // Dominant waves travel roughly toward +Z (downwind), so sailing upwind (-Z) increases encounter frequency sharply.
+    const headSeaDot = -(fwdX * 0.12 + fwdZ * 0.99);
+    const headSeaFactor = Math.max(0, headSeaDot);
+    const speedFactorForWaves = Math.min(1.25, state.speed / 1.85);
+    const targetEncounter = headSeaFactor * speedFactorForWaves;
+    this.encounterIntensity += (targetEncounter - this.encounterIntensity) * Math.min(1, dt * 5.0);
+
     // Dynamic planing lift when approaching 70%..100% of the day's max speed.
     const planingLift = Math.min(0.08, Math.max(0, (state.speedRatio - 0.55) * 0.14));
     const targetY = hAvg * 0.55 + hMax * 0.45 - DRAFT_M + 0.045 + planingLift;
 
+    // Stiffen spring response with encounter frequency so moving into chop tracks rapid wave faces
+    // instead of low-pass filtering them out, while keeping stopped/idle motion unchanged.
+    const heaveK = 78.0 + this.encounterIntensity * 58.0;
+    const heaveC = 12.5 + this.encounterIntensity * 2.8;
     if (this.heaveY === null) {
       this.heaveY = targetY;
       this.heaveVel = 0;
     } else {
-      const heaveAcc = (targetY - this.heaveY) * 78.0 - this.heaveVel * 12.5;
+      const heaveAcc = (targetY - this.heaveY) * heaveK - this.heaveVel * heaveC;
       this.heaveVel += heaveAcc * dt;
       this.heaveY += this.heaveVel * dt;
     }
 
     const pitchTarget = Math.atan2(hBow - hStern, 2.1);
-    const pitchAcc = (pitchTarget - this.wavePitch) * 32.0 - this.pitchVel * 8.0;
+    const pitchK = 32.0 + this.encounterIntensity * 62.0;
+    const pitchC = 8.0 + this.encounterIntensity * 2.2;
+    const pitchAcc = (pitchTarget - this.wavePitch) * pitchK - this.pitchVel * pitchC;
     this.pitchVel += pitchAcc * dt;
     this.wavePitch += this.pitchVel * dt;
 
     const rollTarget = Math.atan2(hPort - hStbd, 1.0);
-    const rollAcc = (rollTarget - this.waveRoll) * 30.0 - this.rollVel * 7.8;
+    const rollK = 30.0 + this.encounterIntensity * 24.0;
+    const rollC = 7.8 + this.encounterIntensity * 1.6;
+    const rollAcc = (rollTarget - this.waveRoll) * rollK - this.rollVel * rollC;
     this.rollVel += rollAcc * dt;
     this.waveRoll += this.rollVel * dt;
 
     this.root.position.set(state.x, this.heaveY, state.z);
     this.root.rotation.set(0, -state.heading, 0);
 
-    // 1) Balanço passivo mais vivo quando o Optimist está parado ou lento:
+    // Keep idle sway organic when stopped, and amplify crisp pitch response when punching into head seas!
     const lowSpeedT = Math.max(0, Math.min(1, 1 - state.speedRatio / 0.35));
     const idleSwayBoost = 1.0 + lowSpeedT * lowSpeedT * 0.48;
+    const headSeaPitchBoost = 1.0 + this.encounterIntensity * 0.55;
 
     const totalHeel = Math.max(-0.46, Math.min(0.46, state.heel * 0.78 + this.waveRoll * 0.65 * idleSwayBoost));
-    const totalPitch = Math.max(-0.32, Math.min(0.32, this.wavePitch * 0.90 * idleSwayBoost));
+    const totalPitch = Math.max(-0.36, Math.min(0.36, this.wavePitch * 0.92 * Math.max(idleSwayBoost, headSeaPitchBoost)));
     this.hullGroup.rotation.set(totalPitch, 0, -totalHeel);
 
-    // 2) Detecção de batida da proa chata (pram bow) nas ondas:
+    // 2) Detecção de batida da proa chata (pram bow) nas ondas — calibrada para frequência de encontro real:
     this.slamCooldown = Math.max(0, this.slamCooldown - dt);
     const bowWorldX = state.x + fwdX * 1.08;
     const bowWorldZ = state.z + fwdZ * 1.08;
@@ -832,16 +854,19 @@ export class OptimistBoatMesh {
 
     if (
       this.slamCooldown <= 0 &&
-      state.speed > 1.35 &&
-      bowRelHeight < 0.08 &&
-      bowDropSpeed > 0.65
+      state.speed > 1.05 &&
+      bowRelHeight < 0.12 &&
+      bowDropSpeed > 0.38
     ) {
-      const speedFactor = Math.min(1.0, (state.speed - 1.1) / 3.2);
-      const dropFactor = Math.min(1.0, (bowDropSpeed - 0.55) / 1.8);
-      const impact = Math.min(1.0, speedFactor * dropFactor);
-      if (impact > 0.14) {
+      const speedFactor = Math.min(1.0, (state.speed - 0.85) / 2.2);
+      const dropFactor = Math.min(1.0, (bowDropSpeed - 0.30) / 1.25);
+      const headBoost = 0.75 + this.encounterIntensity * 0.45;
+      const impact = Math.min(1.0, speedFactor * dropFactor * headBoost);
+      if (impact > 0.09) {
         this.pendingSlamImpact = Math.max(this.pendingSlamImpact, impact);
-        this.slamCooldown = 0.32;
+        // Subtle crisp upward pitch kick on flat-bow wave slap
+        this.pitchVel += impact * 0.65;
+        this.slamCooldown = 0.28;
       }
     }
 

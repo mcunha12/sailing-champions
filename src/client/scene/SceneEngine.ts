@@ -489,6 +489,7 @@ export class SceneEngine {
     let heroSpeed = 0.8;
     let heroSpeedRatio = 0.2;
     let heroSlamImpact = 0;
+    let heroEncounter = 0;
     const wakeSamples: WakeBoatSample[] = [];
     let windDirRad = this.latestState?.windDirRad ?? 0;
     let windSpeedKts = this.latestState?.windSpeedKts ?? 12;
@@ -749,6 +750,7 @@ export class SceneEngine {
         heroHeading = h.heading;
         heroSpeed = h.speed;
         heroSpeedRatio = h.speedRatio;
+        heroEncounter = heroEntry.mesh.getEncounterIntensity();
 
         this.cameraController.update(this.camera, {
           boatX: h.x,
@@ -757,10 +759,16 @@ export class SceneEngine {
           boatHeading: h.heading,
           speedRatio: h.speedRatio,
           waveSlamImpact: heroSlamImpact,
+          encounterIntensity: heroEncounter,
           dt,
           elapsed,
           shakeMultiplier: getShakeMultiplier(this.settings.cameraShake)
         });
+
+        this.audio.updateAmbience(windSpeedKts, heroSpeed, heroEncounter);
+        if (heroSlamImpact > 0.10) {
+          this.audio.playHullSlap(heroSlamImpact);
+        }
       }
     }
 
@@ -797,7 +805,8 @@ export class SceneEngine {
       heroSpeedRatio,
       windDirRad,
       windSpeedKts,
-      heroSlamImpact
+      heroSlamImpact,
+      heroEncounter
     );
     this.markers.update(visualTime);
     this.scene.render();

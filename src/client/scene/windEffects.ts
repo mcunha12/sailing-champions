@@ -225,7 +225,8 @@ export class WindAndSprayEffects {
     speedRatio: number,
     windFromRad: number,
     windSpeedKts: number,
-    slamImpact = 0
+    slamImpact = 0,
+    encounterIntensity = 0
   ): void {
     const fwdX = Math.sin(boatHeading);
     const fwdZ = -Math.cos(boatHeading);
@@ -298,8 +299,8 @@ export class WindAndSprayEffects {
     }
 
     // Immediate burst on flat-bow wave slam impact!
-    if (slamImpact > 0.14) {
-      const burstCount = Math.max(4, Math.round((6 + slamImpact * 6) * this.qualityScale));
+    if (slamImpact > 0.09) {
+      const burstCount = Math.max(4, Math.round((6 + slamImpact * 7 + encounterIntensity * 3) * this.qualityScale));
       for (let i = 0; i < burstCount; i++) {
         const side = i % 2 === 0 ? 1 : -1;
         const bx = boatX + fwdX * (0.94 + Math.random() * 0.18) + rightX * side * (0.42 + Math.random() * 0.14);
@@ -358,10 +359,11 @@ export class WindAndSprayEffects {
       p.mesh.scaling.set(sc, sc, sc);
     }
 
-    // 3. Continuous bow spray fan kicking up off both sides of the flat bow
-    if (speedRatio > 0.25 && boatSpeed > 0.85) {
-      const sprayIntensity = Math.min(1.8, (speedRatio - 0.18) * 2.1);
-      this.spraySpawnAccum += dt * (sprayIntensity * 46 * this.qualityScale);
+    // 3. Continuous bow spray fan kicking up off both sides of the flat bow (boosted when punching into head seas!)
+    if (speedRatio > 0.22 && boatSpeed > 0.78) {
+      const encounterMul = 1 + Math.min(1.2, encounterIntensity) * 0.85;
+      const sprayIntensity = Math.min(2.1, (speedRatio - 0.16) * 2.1 * encounterMul);
+      this.spraySpawnAccum += dt * (sprayIntensity * 48 * this.qualityScale);
       while (this.spraySpawnAccum >= 1) {
         this.spraySpawnAccum -= 1;
         const side = Math.random() > 0.5 ? 1 : -1;

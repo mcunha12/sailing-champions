@@ -8,6 +8,7 @@ export interface BoatCameraUpdateInput {
   boatHeading: number;
   speedRatio: number;
   waveSlamImpact: number;
+  encounterIntensity?: number;
   dt: number;
   elapsed: number;
   shakeMultiplier: number;
@@ -210,15 +211,16 @@ export class BoatCameraController {
     let camZ = input.boatZ - fwdZ * horizDist;
     let camY = input.boatY + 1.05 + vertDist;
 
+    const encounter = clamp(input.encounterIntensity ?? 0, 0, 1.4);
     const shakeScale = input.shakeMultiplier;
     if (shakeScale > 0.001) {
       const t = input.elapsed;
       const slamY =
         (Math.sin(t * 42.0) * 0.65 + Math.cos(t * 67.0) * 0.35) *
         this.slamEnergy *
-        0.22 *
+        0.24 *
         shakeScale;
-      const slamX = Math.sin(t * 31.0) * this.slamEnergy * 0.09 * shakeScale;
+      const slamX = Math.sin(t * 31.0) * this.slamEnergy * 0.10 * shakeScale;
 
       const turnVib =
         (Math.sin(t * 28.0) * 0.6 + Math.cos(t * 49.0) * 0.4) *
@@ -227,8 +229,10 @@ export class BoatCameraController {
         shakeScale;
       const turnLean = clamp(yawRate * 0.08, -0.22, 0.22) * input.speedRatio * shakeScale;
 
-      const highSpeedChop =
-        Math.sin(t * 15.5) * Math.max(0, input.speedRatio - 0.5) * 0.032 * shakeScale;
+      // Encounter-frequency rhythmic chop vibration: faster & crisper punching into head seas, calmer downwind.
+      const chopFreq = 12.5 + encounter * 9.5;
+      const chopAmp = (Math.max(0, input.speedRatio - 0.35) * 0.030 + encounter * 0.032) * shakeScale;
+      const highSpeedChop = Math.sin(t * chopFreq) * chopAmp;
 
       camX += rightX * (slamX + turnVib + turnLean);
       camZ += rightZ * (slamX + turnVib + turnLean);
@@ -245,7 +249,8 @@ export class BoatCameraController {
     camera.setTarget(this.smoothedTarget);
 
     const nearBoost = 1 - zCurve * 0.55;
-    const targetFov = 0.88 + clamp((input.speedRatio - 0.12) * 0.22 * nearBoost, 0, 0.22);
+    const encounterFov = encounter * 0.045 * nearBoost;
+    const targetFov = 0.88 + clamp((input.speedRatio - 0.10) * 0.24 * nearBoost + encounterFov, 0, 0.26);
     camera.fov = lerp(camera.fov, targetFov, 1 - Math.exp(-dt * 4.5));
   }
 }
