@@ -336,22 +336,22 @@ const OCEAN_FRAG = /* glsl */ `
     float ndotl = clamp(dot(N, L), 0.0, 1.0);
     float fresnel = 0.025 + 0.975 * pow(1.0 - ndotv, 4.6);
 
-    // --- PALETA VIBRANTE MEDITERRÂNEA / SEA OF THIEVES ---
-    vec3 troughBlue    = vec3(0.015, 0.195, 0.345);
-    vec3 midTurquoise  = vec3(0.032, 0.455, 0.595);
-    vec3 sunlitAqua    = vec3(0.065, 0.725, 0.745);
-    vec3 sssBrightMint = vec3(0.220, 0.920, 0.855);
+    // --- PALETA AZUL MARINHO PROFUNDO (ALTO CONTRASTE COM ESPUMAS E ONDINHAS) ---
+    vec3 troughBlue    = vec3(0.006, 0.045, 0.125);
+    vec3 midDeepBlue   = vec3(0.012, 0.115, 0.255);
+    vec3 sunlitMarine  = vec3(0.025, 0.205, 0.375);
+    vec3 sssDeepTeal   = vec3(0.045, 0.335, 0.475);
 
-    float macroT = clamp((vWaveHeight + 0.38) / 0.82, 0.0, 1.0);
-    float waveElev = clamp(macroT * 0.55 + ripplePeak * 0.58, 0.0, 1.0);
+    float macroT = clamp((vWaveHeight + 0.22) / 0.48, 0.0, 1.0);
+    float waveElev = clamp(macroT * 0.52 + ripplePeak * 0.58, 0.0, 1.0);
 
-    vec3 waterBody = mix(troughBlue, midTurquoise, smoothstep(0.10, 0.65, waveElev));
-    waterBody = mix(waterBody, sunlitAqua, smoothstep(0.42, 0.88, waveElev) * (0.50 + 0.50 * ndotl));
+    vec3 waterBody = mix(troughBlue, midDeepBlue, smoothstep(0.10, 0.65, waveElev));
+    waterBody = mix(waterBody, sunlitMarine, smoothstep(0.42, 0.88, waveElev) * (0.45 + 0.55 * ndotl));
 
-    // Subsurface Scattering (SSS) vibrante nos picos das ondas
+    // Subsurface Scattering sutil azul-petróleo apenas nas cristas mais finas
     float backScatter = pow(clamp(dot(V, normalize(-L + N * 0.45)), 0.0, 1.0), 2.5);
-    float peakSSS = smoothstep(0.52, 0.92, waveElev) * (0.52 + 0.75 * backScatter);
-    waterBody = mix(waterBody, sssBrightMint, clamp(peakSSS * 0.72, 0.0, 0.82));
+    float peakSSS = smoothstep(0.60, 0.94, waveElev) * (0.38 + 0.62 * backScatter);
+    waterBody = mix(waterBody, sssDeepTeal, clamp(peakSSS * 0.55, 0.0, 0.62));
 
     // --- TEXTURA DE ESPUMA REALISTA (2 camadas rotacionadas de bolhas Worley + espuma fina) ---
     vec2 foamUv1 = (rot2(0.31) * vWorldPos.xz) * 0.24 - wDir * uTime * 0.045;
@@ -362,18 +362,18 @@ const OCEAN_FRAG = /* glsl */ `
     float foamBubbles = clamp(f1.g * 0.48 + f2.b * 0.36 + f1.r * 0.24, 0.0, 1.0);
     float foamFine    = clamp(f2.g * 0.55 + f2.b * 0.45, 0.0, 1.0);
 
-    // Água aerada turquesa-clara sob a esteira
+    // Água aerada azul-clara sob a esteira (contraste nítido no azul escuro)
     waterBody = mix(
       waterBody,
-      vec3(0.24, 0.86, 0.86),
-      clamp(wakeAerated * (0.45 + f1.r * 0.55) * 0.65, 0.0, 0.72)
+      vec3(0.16, 0.52, 0.72),
+      clamp(wakeAerated * (0.45 + f1.r * 0.55) * 0.68, 0.0, 0.75)
     );
 
-    // --- REFLEXO DO CÉU MEDITERRÂNEO + BRILHO SOLAR CINTILANTE ORGÂNICO ---
+    // --- REFLEXO DO CÉU + BRILHO SOLAR CINTILANTE ORGÂNICO ---
     vec3 R = reflect(-V, N);
     float rUp = clamp(R.y, 0.0, 1.0);
-    vec3 skyReflect = mix(uHorizonColor, vec3(0.08, 0.44, 0.86), smoothstep(0.0, 0.55, rUp));
-    vec3 color = mix(waterBody, skyReflect, clamp(fresnel * 0.74, 0.0, 0.82));
+    vec3 skyReflect = mix(uHorizonColor * 0.78, vec3(0.04, 0.24, 0.54), smoothstep(0.0, 0.55, rUp));
+    vec3 color = mix(waterBody, skyReflect, clamp(fresnel * 0.52, 0.0, 0.68));
 
     vec3 H = normalize(L + V);
     float ndoth = max(dot(N, H), 0.0);
@@ -700,8 +700,8 @@ export function createOceanEnvironment(scene: Scene): OceanEnvironment {
   seabed.position.y = -7.2;
   const seabedMat = new StandardMaterial('seabedMat', scene);
   seabedMat.diffuseTexture = null;
-  seabedMat.diffuseColor = new Color3(0.03, 0.24, 0.34);
-  seabedMat.emissiveColor = new Color3(0.015, 0.11, 0.16);
+  seabedMat.diffuseColor = new Color3(0.008, 0.055, 0.12);
+  seabedMat.emissiveColor = new Color3(0.004, 0.025, 0.06);
   seabedMat.specularColor = Color3.Black();
   seabed.material = seabedMat;
   seabed.renderingGroupId = 0;

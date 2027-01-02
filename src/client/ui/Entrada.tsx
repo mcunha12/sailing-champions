@@ -117,6 +117,7 @@ export function Entrada({
     <div className="entry-stage">
       {/* Unified left game dock — leaves 65% of the viewport open for the 3D Optimist & sea */}
       <aside className="entry-dock ui-interactive">
+        <div className="entry-left-col">
         <header className="entry-brand">
           <div className="entry-brand-eyebrow">
             <span className="material-symbols-outlined" style={{ fontSize: 15 }}>sailing</span>
@@ -206,6 +207,37 @@ export function Entrada({
                 })}
               </div>
             </div>
+
+            <div className="entry-mode-block">
+              <div className="entry-mode-head">
+                <span className="entry-label">Modo de controle</span>
+                <span className="entry-mode-hint">
+                  {boatCustom.sailingMode === 'casual'
+                    ? 'Vela, bolina e bordo auto'
+                    : 'Controle 100% manual'}
+                </span>
+              </div>
+              <div className="entry-mode-tabs" role="radiogroup" aria-label="Modo de controle">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={boatCustom.sailingMode === 'casual'}
+                  className={`entry-mode-tab${boatCustom.sailingMode === 'casual' ? ' is-active' : ''}`}
+                  onClick={() => onChangeBoatCustom({ ...boatCustom, sailingMode: 'casual' })}
+                >
+                  Casual
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={boatCustom.sailingMode === 'simulation'}
+                  className={`entry-mode-tab${boatCustom.sailingMode === 'simulation' ? ' is-active' : ''}`}
+                  onClick={() => onChangeBoatCustom({ ...boatCustom, sailingMode: 'simulation' })}
+                >
+                  Simulação
+                </button>
+              </div>
+            </div>
           </div>
 
           <button
@@ -216,7 +248,10 @@ export function Entrada({
             <span className="material-symbols-outlined" style={{ fontSize: 20 }}>add_circle</span>
             <span>Criar sala</span>
           </button>
+        </section>
+        </div>
 
+        <div className="entry-right-col">
           <form onSubmit={handleJoin} className="entry-code-form">
             <div className={`entry-code-box${codeError ? ' is-error' : ''}`}>
               <input
@@ -240,7 +275,6 @@ export function Entrada({
             </div>
             {codeError && <div className="field-error">{codeError}</div>}
           </form>
-        </section>
 
         <section className="entry-rooms-block" aria-label="Salas abertas">
           <div className="entry-rooms-head">
@@ -318,6 +352,7 @@ export function Entrada({
             )}
           </div>
         </section>
+        </div>
       </aside>
 
       {/* Conditional Promo / Ad Banner Slot — renders NOTHING when no banner is configured */}

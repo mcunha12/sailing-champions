@@ -72,9 +72,25 @@ const MAX_BOOM_RAD = 1.54; // ~88 deg (full run, Optimist has no shrouds)
 // Real IODA Optimist physical constants
 const AIR_DENSITY = 1.225; // kg/m^3
 const SAIL_AREA_M2 = 3.3; // official Optimist spritsail area
-const TOTAL_MASS_KG = 77.0; // 35 kg hull + 42 kg youth skipper
-const HULL_AIR_DRAG_CD = 0.085; // mast, hull & sailor windage relative to sail area
+const TOTAL_MASS_KG = 68.0; // 35 kg hull + 33 kg agile youth skipper -> crisp acceleration response
+const HULL_AIR_DRAG_CD = 0.075; // mast, hull & sailor windage relative to sail area
 const HULL_SPEED_MS = 1.83; // 1.34 * sqrt(7.05 ft LWL) ≈ 3.56 kts displacement hull speed
+
+// Granular 5-strip vertical sail aerodynamic model (foot -> mid -> sprit peak)
+// Captures real vertical wind shear (stronger wind aloft) + natural sail twist (leech opens aloft).
+interface SailStripDef {
+  areaFrac: number;
+  windSpeedMult: number;
+  twistRad: number;
+}
+
+const SAIL_STRIPS: readonly SailStripDef[] = [
+  { areaFrac: 0.23, windSpeedMult: 0.89, twistRad: 0.0 },    // Foot (along boom)
+  { areaFrac: 0.24, windSpeedMult: 0.96, twistRad: 0.045 },  // Lower belly
+  { areaFrac: 0.22, windSpeedMult: 1.02, twistRad: 0.095 },  // Mid belly / telltales
+  { areaFrac: 0.18, windSpeedMult: 1.08, twistRad: 0.155 },  // Upper panel
+  { areaFrac: 0.13, windSpeedMult: 1.14, twistRad: 0.22 }    // Sprit peak / upper leech
+];
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -82,64 +98,126 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * Evaluates real Optimist spritsail lift (Cl) and drag (Cd) coefficients across 0..180 deg
- * angle of attack (alpha), blending thin-airfoil attached flow (0..20 deg) with stall and
- * flat-plate crossflow drag (30..180 deg).
+ * Evaluates flexible low-aspect-ratio Optimist spritsail Cl and Cd across 0..180 deg AoA.
+ * Soft progressive stall (unlike rigid aircraft wings) so tacking recovery feels natural and symmetric.
  */
 export function evalSailAero(alphaRad: number): { cl: number; cd: number; stallFactor: number } {
   const a = Math.max(0, Math.min(Math.PI, alphaRad));
-  const peakAlpha = 0.30; // ~17.2 deg optimal angle of attack
-  const stallBlend = smoothstep(0.32, 0.60, a);
+  const peakAlpha = 0.31; // ~17.8 deg optimal angle of attack for cambered spritsail
+  const stallBlend = smoothstep(0.34, 0.64, a);
 
   const clAttached =
     a <= peakAlpha
-      ? 1.56 * Math.sin((a / peakAlpha) * (Math.PI * 0.5))
-      : Math.max(0, 1.56 * (1 - (a - peakAlpha) * 1.45));
-  const cdAttached = 0.05 + (clAttached * clAttached) / (Math.PI * 2.85);
+      ? 1.60 * Math.sin((a / peakAlpha) * (Math.PI * 0.5))
+      : Math.max(0.25, 1.60 * (1 - (a - peakAlpha) * 1.25));
+  const cdAttached = 0.048 + (clAttached * clAttached) / (Math.PI * 3.1);
 
   const sinA = Math.sin(a);
-  const clStalled = 0.90 * Math.sin(2 * a);
-  const cdStalled = 0.08 + 1.12 * sinA * sinA;
+  const clStalled = 0.86 * Math.sin(2 * a);
+  const cdStalled = 0.08 + 1.34 * sinA * sinA;
 
   const cl = clAttached * (1 - stallBlend) + clStalled * stallBlend;
   const cd = cdAttached * (1 - stallBlend) + cdStalled * stallBlend;
   return { cl, cd, stallFactor: stallBlend };
 }
 
-/** Evaluates forward drive coefficient along boat centerline for given |AWA| and sheet (0..1). */
-function evalDriveCoeff(absAwa: number, sheet: number): {
-  driveCoeff: number;
-  sideCoeff: number;
-  alpha: number;
+/**
+ * Integrates aerodynamic drive & side forces across 5 granular vertical sail strips,
+ * each with its own local apparent wind vector (vertical shear) and natural leech twist.
+ */
+function evalGranularSailForces(
+  twx: number,
+  twz: number,
+  boatVx: number,
+  boatVz: number,
+  heading: number,
+  sheet: number
+): {
+  driveForceN: number;
+  sideForceN: number;
   boomMag: number;
-  cl: number;
-  cd: number;
-  stallFactor: number;
+  midAlpha: number;
+  luffFrac: number;
+  stallFrac: number;
+  awa: number;
+  absAwa: number;
+  tackSign: 1 | -1;
 } {
+  // Reference apparent wind at mid-sail height
+  const refAwx = twx - boatVx;
+  const refAwz = twz - boatVz;
+  const refAwFrom = Math.atan2(-refAwx, refAwz);
+  const refAwa = normalizeAngle(refAwFrom - heading);
+  const absRefAwa = Math.abs(refAwa);
+  const tackSign: 1 | -1 = refAwa >= 0 ? 1 : -1;
+
   const maxBoom = MIN_BOOM_RAD + sheet * (MAX_BOOM_RAD - MIN_BOOM_RAD);
-  const boomMag = Math.min(maxBoom, absAwa);
-  const alpha = Math.max(0, absAwa - boomMag);
-  const { cl, cd, stallFactor } = evalSailAero(alpha);
-  const sinB = Math.sin(absAwa);
-  const cosB = Math.cos(absAwa);
-  const totalCd = cd + HULL_AIR_DRAG_CD;
-  const driveCoeff = cl * sinB - totalCd * cosB;
-  const sideCoeff = cl * cosB + totalCd * sinB;
-  return { driveCoeff, sideCoeff, alpha, boomMag, cl, cd, stallFactor };
+  const boomMag = Math.min(maxBoom, absRefAwa);
+
+  let totalDriveN = 0;
+  let totalSideN = 0;
+  let luffWeight = 0;
+  let stallWeight = 0;
+  let midAlpha = Math.max(0, absRefAwa - boomMag);
+
+  for (let i = 0; i < SAIL_STRIPS.length; i++) {
+    const strip = SAIL_STRIPS[i]!;
+    // Strip-specific apparent wind vector with vertical wind shear
+    const sAwx = twx * strip.windSpeedMult - boatVx;
+    const sAwz = twz * strip.windSpeedMult - boatVz;
+    const sVaSq = sAwx * sAwx + sAwz * sAwz;
+    const sAwFrom = Math.atan2(-sAwx, sAwz);
+    const sAwa = normalizeAngle(sAwFrom - heading);
+    const sAbsAwa = Math.abs(sAwa);
+
+    // Upper leech twists open slightly more when sheet is eased
+    const effectiveTwist = strip.twistRad * (0.45 + 0.55 * sheet);
+    const stripBoom = Math.min(sAbsAwa, boomMag + effectiveTwist);
+    const alpha = Math.max(0, sAbsAwa - stripBoom);
+    if (i === 2) midAlpha = alpha;
+
+    const { cl, cd, stallFactor } = evalSailAero(alpha);
+    const sinB = Math.sin(sAbsAwa);
+    const cosB = Math.cos(sAbsAwa);
+    const totalCd = cd + HULL_AIR_DRAG_CD;
+
+    const qStrip = 0.5 * AIR_DENSITY * sVaSq * (SAIL_AREA_M2 * strip.areaFrac);
+    totalDriveN += qStrip * (cl * sinB - totalCd * cosB);
+    totalSideN += qStrip * (cl * cosB + totalCd * sinB);
+
+    if (alpha < 0.16) {
+      luffWeight += strip.areaFrac * Math.min(1, (0.16 - alpha) / 0.14);
+    }
+    if (sAbsAwa < 1.9 && alpha > 0.40) {
+      stallWeight += strip.areaFrac * Math.max(stallFactor, (alpha - 0.40) / 0.25);
+    }
+  }
+
+  return {
+    driveForceN: totalDriveN,
+    sideForceN: -tackSign * totalSideN,
+    boomMag,
+    midAlpha,
+    luffFrac: Math.max(0, Math.min(1, luffWeight)),
+    stallFrac: Math.max(0, Math.min(1, stallWeight)),
+    awa: refAwa,
+    absAwa: absRefAwa,
+    tackSign
+  };
 }
 
 /** Hydrodynamic forward drag force (Newtons) for an Optimist pram hull (displacement + wave + semi-planing). */
 function evalHullForwardDragN(vFwd: number, daggerDepth: number, absVSide: number): number {
   // Flat 1.02m stern transom creates heavy drag when drifting astern (vFwd < 0).
-  const baseFriction = vFwd < 0 ? 52.0 : 10.2 + 4.4 * daggerDepth;
+  const baseFriction = vFwd < 0 ? 52.0 : 9.4 + 4.2 * daggerDepth;
   const viscous = baseFriction * vFwd * Math.abs(vFwd);
   // Wave-making drag peaks around hull speed (~3.56 kts / 1.83 m/s), easing slightly as flat bottom semi-planes.
   const vPos = Math.max(0, vFwd);
   const froudeRatio = vPos / HULL_SPEED_MS;
-  const planingRelief = 1 / (1 + 0.42 * Math.max(0, vPos - 1.90) * Math.max(0, vPos - 1.90));
-  const waveDrag = 10.5 * vPos * Math.pow(froudeRatio, 3.2) * planingRelief;
+  const planingRelief = 1 / (1 + 0.45 * Math.max(0, vPos - 1.90) * Math.max(0, vPos - 1.90));
+  const waveDrag = 9.8 * vPos * Math.pow(froudeRatio, 3.2) * planingRelief;
   // Induced drag from leeway (sideslipping hull & daggerboard).
-  const leewayDrag = 18.0 * absVSide * absVSide * (0.4 + 0.6 * daggerDepth);
+  const leewayDrag = 16.0 * absVSide * absVSide * (0.4 + 0.6 * daggerDepth);
   return viscous + waveDrag + (vFwd >= 0 ? leewayDrag : -leewayDrag);
 }
 
@@ -267,67 +345,52 @@ export function stepBoatPhysics(
   const twx = -Math.sin(wind.fromRad) * effWindSpeed;
   const twz = Math.cos(wind.fromRad) * effWindSpeed;
 
-  // Apparent wind vector (airflow felt on boat) = true wind - boat velocity.
-  const awx = twx - boat.vx;
-  const awz = twz - boat.vz;
+  // 1. Granular 5-strip aerodynamic integration (vertical wind shear + natural leech twist).
+  const aero = evalGranularSailForces(twx, twz, boat.vx, boat.vz, boat.heading, boat.sailSheet);
+  boat.awa = aero.awa;
+  const absAwa = aero.absAwa;
+  const tackSign = aero.tackSign;
 
-  // Direction apparent wind comes FROM in world coordinates (0 = from -Z).
-  const awFromWorld = Math.atan2(-awx, awz);
-  // Relative angle from bow: > 0 means wind from starboard, < 0 means wind from port.
-  const awa = normalizeAngle(awFromWorld - boat.heading);
-  boat.awa = awa;
-
-  const absAwa = Math.abs(awa);
-  const tackSign = awa >= 0 ? 1 : -1;
-  const vaSq = awx * awx + awz * awz;
-  const qSail = 0.5 * AIR_DENSITY * vaSq * SAIL_AREA_M2;
-
-  // 1. Real aerodynamic forces from actual boom angle and angle of attack (alpha = |AWA| - boomMag).
-  const aero = evalDriveCoeff(absAwa, boat.sailSheet);
   const idealSheet = computeIdealSheet(absAwa);
-  const idealAero = evalDriveCoeff(absAwa, idealSheet);
+  const idealAero = evalGranularSailForces(twx, twz, boat.vx, boat.vz, boat.heading, idealSheet);
 
   // Boom swings to leeward (opposite sign of wind side).
   const targetSailAngle = -tackSign * aero.boomMag;
-  boat.sailAngle += (targetSailAngle - boat.sailAngle) * Math.min(1, dt * 10);
+  boat.sailAngle += (targetSailAngle - boat.sailAngle) * Math.min(1, dt * 11);
 
-  // 2. Sail efficiency, luffing and telltales directly driven by real angle of attack (alpha).
-  const bestDriveCoeff = Math.max(0.01, idealAero.driveCoeff);
+  // 2. Sail efficiency, luffing and telltales directly driven by granular strip AoA.
+  const bestDriveN = Math.max(1.0, idealAero.driveForceN);
   const sailEfficiency =
-    idealAero.driveCoeff <= 0.02
+    idealAero.driveForceN <= 1.5
       ? 0
-      : Math.max(0, Math.min(1, Math.max(0, aero.driveCoeff) / bestDriveCoeff));
+      : Math.max(0, Math.min(1, Math.max(0, aero.driveForceN) / bestDriveN));
 
   let luffAmount = 0;
   let telltaleInner: TelltaleState = 'streaming';
   let telltaleOuter: TelltaleState = 'streaming';
 
-  if (absAwa < 0.36 || aero.alpha < 0.06) {
+  if (absAwa < 0.36 || aero.midAlpha < 0.05) {
     // In irons or completely luffing (zero angle of attack): sail flutters, no lift.
     luffAmount = 1.0;
     telltaleInner = 'luffing';
     telltaleOuter = 'luffing';
-  } else if (absAwa <= 1.85) {
-    // Airfoil regime (upwind to broad reach): telltales read real flow attachment vs alpha.
-    if (aero.alpha < 0.19) {
-      // Over-eased (muito folgada): inner telltale luffs as alpha approaches zero.
-      const under = Math.min(1, (0.19 - aero.alpha) / 0.14);
-      luffAmount = under;
+  } else if (absAwa <= 1.92) {
+    // Airfoil regime (upwind to broad reach): telltales read granular flow attachment.
+    if (aero.luffFrac > 0.12) {
+      luffAmount = Math.min(1, aero.luffFrac * 1.25);
       telltaleInner = 'luffing';
-      telltaleOuter = under > 0.65 ? 'luffing' : 'streaming';
-    } else if (aero.alpha > 0.44) {
-      // Over-sheeted (muito caçada / estolada): leeward flow separates, outer telltale stalls.
+      telltaleOuter = aero.luffFrac > 0.65 ? 'luffing' : 'streaming';
+    } else if (aero.stallFrac > 0.16) {
       luffAmount = 0;
       telltaleInner = 'streaming';
       telltaleOuter = 'stalled';
     } else {
-      // Attached laminar flow sweet spot (~11..25 deg AoA).
       luffAmount = 0;
       telltaleInner = 'streaming';
       telltaleOuter = 'streaming';
     }
   } else {
-    // Deep downwind / running regime (>115 deg): sail works as drag/parachute; easing increases drive.
+    // Deep downwind / running regime (>110 deg): sail works as drag/parachute; easing increases drive.
     luffAmount = 0;
     telltaleInner = 'streaming';
     telltaleOuter = boat.sailSheet < 0.72 ? 'stalled' : 'streaming';
@@ -340,8 +403,8 @@ export function stepBoatPhysics(
 
   // 3. Heel reduces effective projected sail area (cos(heel)^1.2) just like a real Optimist.
   const heelCos = Math.pow(Math.cos(boat.heel), 1.2);
-  const driveForceN = qSail * aero.driveCoeff * heelCos;
-  const sideForceN = -tackSign * qSail * aero.sideCoeff * heelCos;
+  const driveForceN = aero.driveForceN * heelCos;
+  const sideForceN = aero.sideForceN * heelCos;
 
   // 4. Daggerboard (bolina) 5-notch hydrodynamic trade-off:
   // Lowered (4) gives strong lateral keel lift/resistance (minimal upwind leeway) at slight extra wetted drag.
@@ -370,9 +433,10 @@ export function stepBoatPhysics(
   const vFwd = vRelX * fwdX + vRelZ * fwdZ;
   const vSide = vRelX * rightX + vRelZ * rightZ;
 
-  // 6. Real F = m * a longitudinal & lateral integration (Newtons / 77 kg).
+  // 6. Real F = m * a longitudinal & lateral integration (Newtons / 68 kg).
   const hullDragN = evalHullForwardDragN(vFwd, daggerDepth, Math.abs(vSide));
-  const rudderDragN = Math.abs(boat.rudder) * 26.0 * Math.max(0, vFwd) * Math.max(0, vFwd);
+  // Mild realistic rudder drag so tacking carries momentum smoothly onto the opposite tack.
+  const rudderDragN = Math.abs(boat.rudder) * 11.0 * Math.max(0, vFwd) * Math.max(0, vFwd);
   const gravitySlopeN = -TOTAL_MASS_KG * 9.81 * Math.sin(slopeAngle) * 0.95;
   const netFwdAccel = (driveForceN - hullDragN - rudderDragN + gravitySlopeN) / TOTAL_MASS_KG;
 
@@ -405,10 +469,10 @@ export function stepBoatPhysics(
   boat.speedRatio = Math.max(0, Math.min(1.2, boat.speed / Math.max(0.4, dayMaxSpeedMs)));
 
   const optimalDagger = absAwa < 1.2 ? 1.0 : absAwa > 2.1 ? 0.0 : 0.5;
-  const optimalDriveN = Math.max(0, qSail * Math.max(0, idealAero.driveCoeff));
+  const optimalDriveN = Math.max(0, idealAero.driveForceN);
   const legMaxSpeedMs = Math.max(0.35, solveEquilibriumSpeedMs(optimalDriveN, optimalDagger));
   boat.legSpeedRatio =
-    idealAero.driveCoeff <= 0.04
+    idealAero.driveForceN <= 2.0
       ? 0
       : Math.max(0, Math.min(1.25, boat.speed / legMaxSpeedMs));
 }

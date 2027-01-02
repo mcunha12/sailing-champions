@@ -831,10 +831,12 @@ export class OptimistBoatMesh {
       }
     }
 
+    // Real Optimist tiller/rudder direction: turning starboard (+rudder) swings rudder blade to starboard (+X)
+    // and tiller handle to port (-X).
     if (this.glbBoat?.rudderNode) {
-      this.glbBoat.rudderNode.rotation.y = -state.rudder * 0.9;
+      this.glbBoat.rudderNode.rotation.y = state.rudder * 0.9;
     } else if (this.rudderPivot) {
-      this.rudderPivot.rotation.y = -state.rudder * 0.9;
+      this.rudderPivot.rotation.y = state.rudder * 0.9;
     }
 
     // 5-notch daggerboard vertical travel (0 = raised high out of trunk, 4 = lowered deep).
@@ -875,11 +877,12 @@ export class OptimistBoatMesh {
       this.sailMesh.createNormals(true);
     }
 
-    // Update 6-segment pinned telltale ribbons: vertex 0 stays glued to sail, tail trails & flutters naturally!
+    // Update 6-segment pinned telltale ribbons: inner = windward side, outer = leeward side (flips cleanly on tack!).
+    const windwardSide = state.awa >= 0 ? 1 : -1;
     for (let idx = 0; idx < this.telltales.length; idx++) {
       const tt = this.telltales[idx]!;
       const ttState = tt.side === 'inner' ? state.telltaleInner : state.telltaleOuter;
-      const sideSign = tt.side === 'inner' ? -1 : 1;
+      const sideSign = tt.side === 'inner' ? windwardSide : -windwardSide;
       const ribbonPos = tt.mesh.getVerticesData(VertexBuffer.PositionKind);
       if (!ribbonPos) continue;
 

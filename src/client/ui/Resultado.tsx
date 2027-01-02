@@ -35,7 +35,7 @@ export function Resultado({ state, playerId, isDesktop, onNewRace, onLeave }: Re
       <div
         role="region"
         aria-label={isFinished ? 'Classificação final' : 'Classificação parcial'}
-        className="glass-panel"
+        className="glass-panel result-panel"
         style={{ width: isDesktop ? 640 : 'min(580px, calc(100vw - 24px))', padding: 0, overflow: 'hidden' }}
       >
         <div style={{ padding: isDesktop ? '18px 20px' : '12px 14px', borderBottom: '1px solid rgba(255, 255, 255, 0.14)' }}>

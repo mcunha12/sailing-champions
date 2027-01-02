@@ -13,8 +13,10 @@ import {
 import type { BoatInput, BoatSnapshot, ClientBoatPose, CourseId, RoomStateSnapshot } from '../../shared/protocol.ts';
 import { getCourseDefinition } from '../../shared/course.ts';
 import {
+  computeIdealSheet,
   computeWindShadowFactor,
   createBoatPhysics,
+  normalizeAngle,
   resolveCollisions,
   stepBoatPhysics,
   type BoatPhysicsState
@@ -92,6 +94,12 @@ export class SceneEngine {
   private localBuoyCooldowns = new Map<string, number>();
   private poseSendAccum = 0;
   private onLocalBoatPose: ((pose: ClientBoatPose) => void) | null = null;
+  // Virtual Regatta-style autopilot: optional Auto-Trim (sail+daggerboard) & 1-click Auto-Tack/Jibe.
+  private autoTrimEnabled = false;
+  private lastAutoDaggerMs = 0;
+  private autoTackTargetHeading: number | null = null;
+  private autoTackExpireMs = 0;
+  private onAutoTackStateChange: ((active: boolean) => void) | null = null;
 
   constructor(container: HTMLElement) {
     this.canvas = document.createElement('canvas');
@@ -253,11 +261,60 @@ export class SceneEngine {
   }
 
   public setLocalInput(input: BoatInput): void {
+    // Manual steering immediately cancels any active auto-tack maneuver so player always has priority.
+    if (input.steer !== 0 && this.autoTackTargetHeading !== null) {
+      this.autoTackTargetHeading = null;
+      this.onAutoTackStateChange?.(false);
+    }
     this.localInput.steer = input.steer;
     this.localInput.sheet = input.sheet;
     if (input.daggerDelta !== 0) {
       this.pendingDaggerDelta += input.daggerDelta;
     }
+  }
+
+  public setAutoTrim(enabled: boolean): void {
+    this.autoTrimEnabled = enabled;
+  }
+
+  public setAutoTackCallback(cb: ((active: boolean) => void) | null): void {
+    this.onAutoTackStateChange = cb;
+  }
+
+  /**
+   * Virtual Regatta-style 1-click Tack (upwind/reach) or Jibe (downwind):
+   * mirrors the boat's current true-wind angle cleanly onto the opposite tack.
+   */
+  public triggerAutoTack(): void {
+    if (!this.localHeroPhysics || !this.isLiveRace) return;
+    if (this.autoTackTargetHeading !== null) {
+      this.autoTackTargetHeading = null;
+      this.onAutoTackStateChange?.(false);
+      return;
+    }
+    const ph = this.localHeroPhysics;
+    const syncedTime = this.latestState?.raceStartEpochMs
+      ? Math.max(0, (Date.now() + this.clockOffsetMs - this.latestState.raceStartEpochMs) / 1000)
+      : 0;
+    const wind = sampleWind(ph.x, ph.z, syncedTime, this.latestState?.windSeed ?? 0);
+    const twa = normalizeAngle(ph.heading - wind.fromRad);
+    const absTwa = Math.abs(twa);
+    const side = twa >= 0 ? 1 : -1;
+
+    let targetRelTwa: number;
+    if (absTwa < 2.05) {
+      // Tack onto opposite upwind/reach angle (at least 45° off true wind so boat accelerates cleanly).
+      const clampedAngle = Math.max(0.79, Math.min(1.55, absTwa));
+      targetRelTwa = -side * clampedAngle;
+    } else {
+      // Jibe onto opposite broad-reach / downwind angle (~152°..165°).
+      const clampedDown = Math.max(2.55, Math.min(2.86, absTwa));
+      targetRelTwa = -side * clampedDown;
+    }
+
+    this.autoTackTargetHeading = normalizeAngle(wind.fromRad + targetRelTwa);
+    this.autoTackExpireMs = performance.now() + 6500;
+    this.onAutoTackStateChange?.(true);
   }
 
   public setClockOffset(offsetMs: number): void {
@@ -298,6 +355,10 @@ export class SceneEngine {
       this.localHeroPhysics = null;
       this.localHeroRaceKey = '';
       this.localBuoyCooldowns.clear();
+      if (this.autoTackTargetHeading !== null) {
+        this.autoTackTargetHeading = null;
+        this.onAutoTackStateChange?.(false);
+      }
       for (const entry of this.boats.values()) {
         entry.mesh.setVisible(false);
       }
@@ -485,14 +546,49 @@ export class SceneEngine {
 
         const subSteps = 4;
         const subDt = dt / subSteps;
-        const stepInput: BoatInput = {
-          steer: this.localInput.steer,
-          sheet: this.localInput.sheet,
-          daggerDelta: Math.sign(this.pendingDaggerDelta)
-        };
+
+        // Resolve autopilot steering (Auto-Tack/Jibe) & Auto-Trim (sail + daggerboard) when active.
+        let effSteer: number = this.localInput.steer;
+        let effSheet: number = this.localInput.sheet;
+        let effDagger: number = Math.sign(this.pendingDaggerDelta);
         if (this.pendingDaggerDelta !== 0) {
           this.pendingDaggerDelta -= Math.sign(this.pendingDaggerDelta);
         }
+
+        if (this.autoTackTargetHeading !== null && effSteer === 0) {
+          const err = normalizeAngle(this.autoTackTargetHeading - this.localHeroPhysics.heading);
+          if (Math.abs(err) < 0.055 || nowMs >= this.autoTackExpireMs) {
+            this.autoTackTargetHeading = null;
+            this.onAutoTackStateChange?.(false);
+          } else {
+            effSteer = err > 0 ? 1 : -1;
+          }
+        }
+
+        if ((this.autoTrimEnabled || this.autoTackTargetHeading !== null) && effSheet === 0) {
+          const targetSheet = computeIdealSheet(Math.abs(this.localHeroPhysics.awa));
+          const diff = this.localHeroPhysics.sailSheet - targetSheet;
+          if (diff > 0.025) effSheet = 1; // Caçar
+          else if (diff < -0.025) effSheet = -1; // Folgar
+        }
+
+        if (this.autoTrimEnabled && effDagger === 0 && nowMs - this.lastAutoDaggerMs >= 1600) {
+          const absAwa = Math.abs(this.localHeroPhysics.awa);
+          const desiredNotch = absAwa < 1.15 ? 4 : absAwa > 2.05 ? 0 : 2;
+          if (desiredNotch > this.localHeroPhysics.daggerNotch) {
+            effDagger = 1;
+            this.lastAutoDaggerMs = nowMs;
+          } else if (desiredNotch < this.localHeroPhysics.daggerNotch) {
+            effDagger = -1;
+            this.lastAutoDaggerMs = nowMs;
+          }
+        }
+
+        const stepInput: BoatInput = {
+          steer: effSteer,
+          sheet: effSheet,
+          daggerDelta: effDagger
+        };
         for (let s = 0; s < subSteps; s++) {
           const subIn = s === 0 ? stepInput : { steer: stepInput.steer, sheet: stepInput.sheet, daggerDelta: 0 };
           stepBoatPhysics(this.localHeroPhysics, subIn, subDt, syncedRaceTime + s * subDt, windSeed, shadow);

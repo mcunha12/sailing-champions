@@ -97,10 +97,13 @@ export function getMaxDprForQuality(quality: GraphicsQuality): number {
   return 1.0;
 }
 
+export type SailingMode = 'casual' | 'simulation';
+
 export interface BoatCustomizationPrefs {
   sailLetters: string;
   sailNumber: string;
   hullColor: string;
+  sailingMode: SailingMode;
 }
 
 export const HULL_COLOR_PRESETS: ReadonlyArray<{ hex: string; label: string }> = [
@@ -118,7 +121,8 @@ export function getDefaultBoatCustomization(): BoatCustomizationPrefs {
   return {
     sailLetters: 'BRA',
     sailNumber: '4166',
-    hullColor: '#ffffff'
+    hullColor: '#ffffff',
+    sailingMode: 'casual'
   };
 }
 
@@ -134,10 +138,12 @@ export function loadBoatCustomization(): BoatCustomizationPrefs {
     const color = typeof parsed.hullColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.hullColor)
       ? parsed.hullColor
       : def.hullColor;
+    const sailingMode: SailingMode = parsed.sailingMode === 'simulation' ? 'simulation' : 'casual';
     return {
       sailLetters: letters.length >= 2 ? letters : def.sailLetters,
       sailNumber: num.length >= 1 ? num : def.sailNumber,
-      hullColor: color
+      hullColor: color,
+      sailingMode
     };
   } catch {
     return def;

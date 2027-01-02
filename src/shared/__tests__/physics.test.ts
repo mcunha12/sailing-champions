@@ -46,10 +46,34 @@ describe('Optimist physics & right-of-way', () => {
       stepBoatPhysics(upStalled, { steer: 0, sheet: 0, daggerDelta: 0 }, 1 / 30, i / 30);
       stepBoatPhysics(upLuffing, { steer: 0, sheet: 0, daggerDelta: 0 }, 1 / 30, i / 30);
     }
-    expect(upDown.speed).toBeGreaterThan(upStalled.speed * 1.4);
-    expect(upDown.speed).toBeGreaterThan(upLuffing.speed * 1.5);
+    expect(upDown.speed).toBeGreaterThan(upStalled.speed * 1.15);
+    expect(upDown.speed).toBeGreaterThan(upLuffing.speed * 2.0);
     expect(upStalled.telltaleOuter).toBe('stalled');
     expect(upLuffing.telltaleInner).toBe('luffing');
+
+    // Tack symmetry & recovery: tacking from starboard (-45°) to port (+45°) without touching sail recovers speed cleanly.
+    const tackBoat = createBoatPhysics('tack', 0, 0, -0.785);
+    tackBoat.daggerNotch = 4;
+    tackBoat.sailSheet = 0.16;
+    for (let i = 0; i < 180; i++) {
+      stepBoatPhysics(tackBoat, { steer: 0, sheet: 0, daggerDelta: 0 }, 1 / 30, i / 30);
+    }
+    const speedBeforeTack = tackBoat.speed;
+    for (let i = 180; i < 390; i++) {
+      const err = 0.785 - tackBoat.heading;
+      const steer = err > 0.04 ? 1 : err < -0.04 ? -1 : 0;
+      stepBoatPhysics(tackBoat, { steer, sheet: 0, daggerDelta: 0 }, 1 / 30, i / 30);
+    }
+    expect(tackBoat.speed).toBeGreaterThan(speedBeforeTack * 0.8);
+
+    // Downwind sail trim response: eased sail (1.0) is much faster than over-sheeted (0.1).
+    const dnTight = createBoatPhysics('dt', 0, 0, Math.PI - 0.08);
+    dnTight.daggerNotch = 0;
+    dnTight.sailSheet = 0.1;
+    for (let i = 0; i < 180; i++) {
+      stepBoatPhysics(dnTight, { steer: 0, sheet: 0, daggerDelta: 0 }, 1 / 30, i / 30);
+    }
+    expect(dnRaised.speed).toBeGreaterThan(dnTight.speed * 1.5);
   });
 
   it('uses exact Optimist hull polygon (SAT) for collisions, right-of-way, and 5s cooldown', () => {

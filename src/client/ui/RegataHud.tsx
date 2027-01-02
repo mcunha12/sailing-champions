@@ -7,6 +7,7 @@ import {
   getSecondarySpeedUnit,
   getSpeedUnitLabel,
   type GameSettings,
+  type SailingMode,
 } from '../settings.ts';
 
 export interface ActiveKeyIndicators {
@@ -28,6 +29,9 @@ export interface RegataHudProps {
   disconnected: boolean;
   pingMs?: number | null;
   activeToast?: PenaltyReason | null;
+  sailingMode: SailingMode;
+  autoTacking: boolean;
+  onTriggerAutoTack: () => void;
   onTouchSteer: (value: -1 | 0 | 1) => void;
   onTouchSheet: (value: -1 | 0 | 1) => void;
   onTouchDagger: (delta: -1 | 1) => void;
@@ -75,6 +79,9 @@ export const RegataHud: React.FC<RegataHudProps> = ({
   disconnected,
   pingMs,
   activeToast,
+  sailingMode,
+  autoTacking,
+  onTriggerAutoTack,
   onTouchSteer,
   onTouchSheet,
   onTouchDagger,
@@ -116,6 +123,7 @@ export const RegataHud: React.FC<RegataHudProps> = ({
   const rightActive = touchUi.steer > 0 || activeKeys.right;
   const folgarActive = touchUi.sheet < 0 || activeKeys.sheetOut;
   const cacarActive = touchUi.sheet > 0 || activeKeys.sheetIn;
+  const isDownwind = Math.abs(myBoat?.awa ?? 0) >= 2.05;
 
   return (
     <div className="sc-hud-root">
@@ -237,8 +245,25 @@ export const RegataHud: React.FC<RegataHudProps> = ({
         </div>
       )}
 
-      {/* LADO ESQUERDO: LEME */}
+      {/* LADO ESQUERDO: CAMBADA/JIBE AUTO (Casual) + LEME */}
       <div className="sc-controls-left">
+        {sailingMode === 'casual' && (
+          <button
+            type="button"
+            className={`sc-autopilot-btn ui-interactive ${autoTacking ? 'is-tacking' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onTriggerAutoTack();
+            }}
+            aria-label={isDownwind ? 'Executar jibe automático' : 'Executar cambada automática'}
+            title="Bordo automático para o ângulo ideal no lado oposto (T)"
+          >
+            <span className="material-symbols-outlined" style={{ fontSize: 15 }}>swap_horiz</span>
+            <span>{autoTacking ? 'Virando...' : isDownwind ? 'Jibe' : 'Cambar'}</span>
+            {isDesktop && <kbd className="sc-keycap">T</kbd>}
+          </button>
+        )}
+
         <div className="sc-steer-pad">
           <button
             type="button"
@@ -306,7 +331,15 @@ export const RegataHud: React.FC<RegataHudProps> = ({
         </div>
       </div>
 
-      {/* LADO DIREITO: BOLINA + VELA */}
+      {/* LADO DIREITO: BOLINA + VELA (Simulação) ou indicador discreto (Casual) */}
+      {sailingMode === 'casual' ? (
+        <div className="sc-controls-right">
+          <div className="sc-casual-badge" title="Vela e bolina ajustadas automaticamente">
+            <span className="material-symbols-outlined" style={{ fontSize: 15 }}>auto_awesome</span>
+            <span>Casual · Auto</span>
+          </div>
+        </div>
+      ) : (
       <div className="sc-controls-right">
         <div className="sc-control-group">
           <div className="sc-dagger-leds" aria-label={`Nível da bolina ${daggerNotch} de 4`}>
@@ -384,6 +417,7 @@ export const RegataHud: React.FC<RegataHudProps> = ({
           </button>
         </div>
       </div>
+      )}
     </div>
   );
 };

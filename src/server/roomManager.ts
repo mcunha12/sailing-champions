@@ -596,7 +596,7 @@ export class RoomManager {
     ph.pitch = Math.max(-0.5, Math.min(0.5, pose.pitch));
     ph.rudder = Math.max(-0.65, Math.min(0.65, pose.rudder));
     ph.sailAngle = pose.sailAngle;
-    ph.sailSheet = Math.max(0.08, Math.min(1.0, pose.sailSheet));
+    ph.sailSheet = Math.max(0.0, Math.min(1.0, pose.sailSheet));
     ph.daggerNotch = Math.max(0, Math.min(4, Math.round(pose.daggerNotch)));
     ph.telltaleInner = pose.telltaleInner;
     ph.telltaleOuter = pose.telltaleOuter;

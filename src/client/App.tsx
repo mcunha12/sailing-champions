@@ -47,6 +47,8 @@ export function App() {
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [boatCustom, setBoatCustom] = useState<BoatCustomizationPrefs>(() => loadBoatCustomization());
+  const [autoTacking, setAutoTacking] = useState(false);
+  const isCasualMode = boatCustom.sailingMode === 'casual';
   const [pendingEntry, setPendingEntry] = useState<
     { kind: 'create'; nick: string } | { kind: 'join'; nick: string; code: string } | null
   >(null);
@@ -82,9 +84,13 @@ export function App() {
     engine.setLocalPoseCallback((pose) => {
       netRef.current?.sendBoatPose(pose);
     });
+    engine.setAutoTackCallback((active) => {
+      setAutoTacking(active);
+    });
     engineRef.current = engine;
     return () => {
       engine.setLocalPoseCallback(null);
+      engine.setAutoTackCallback(null);
       engine.dispose();
       engineRef.current = null;
     };
@@ -188,6 +194,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    engineRef.current?.setAutoTrim(isCasualMode);
+  }, [isCasualMode]);
+
+  useEffect(() => {
     const letters = boatCustom.sailLetters.length >= 2 ? boatCustom.sailLetters : 'BRA';
     const num = boatCustom.sailNumber.length >= 1 ? boatCustom.sailNumber : '4166';
     engineRef.current?.setIdleBoatCustomization(`${letters} ${num}`, boatCustom.hullColor);
@@ -267,9 +277,11 @@ export function App() {
       syncActiveKeys();
 
       if (e.code === 'KeyE') {
-        sendCurrentInput(-1); // Raise daggerboard (toward 0%)
+        if (!isCasualMode) sendCurrentInput(-1); // Raise daggerboard (toward 0%)
       } else if (e.code === 'KeyQ') {
-        sendCurrentInput(1); // Lower daggerboard (toward 100%)
+        if (!isCasualMode) sendCurrentInput(1); // Lower daggerboard (toward 100%)
+      } else if (e.code === 'KeyT') {
+        if (isCasualMode) engineRef.current?.triggerAutoTack();
       } else {
         sendCurrentInput(0);
       }
@@ -416,6 +428,9 @@ export function App() {
           disconnected={connectionStatus !== 'connected'}
           pingMs={pingMs}
           activeToast={activeToast}
+          sailingMode={boatCustom.sailingMode}
+          autoTacking={autoTacking}
+          onTriggerAutoTack={() => engineRef.current?.triggerAutoTack()}
           onTouchSteer={(val) => {
             touchSteerRef.current = val;
             setTouchUi((u) => ({ ...u, steer: val }));
